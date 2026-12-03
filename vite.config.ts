@@ -22,7 +22,7 @@ function apiPlugin(mode: string): Plugin {
     }
   }
   return {
-    name: "marked-api",
+    name: "tasteskills-api",
     configureServer(server) {
       server.middlewares.use(handler)
     },

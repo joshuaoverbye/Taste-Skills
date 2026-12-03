@@ -51,7 +51,12 @@ export function combinedNote(image: ImageRecord): string {
   return lines.join("\n")
 }
 
+export function libraryImages(images: ImageRecord[]): ImageRecord[] {
+  return images.filter((image) => !image.archived).sort((a, b) => a.createdAt - b.createdAt)
+}
+
 export function corpusMarkdown(images: ImageRecord[]): string {
-  const body = images.map((image) => combinedNote(image)).join("\n\n---\n\n")
-  return `# Marked references\n\nEach note is a generated reading plus the marks added on that image. The marks are context. They say which parts of the reading should matter most.\n\n---\n\n${body}\n`
+  const library = libraryImages(images)
+  const body = library.map((image) => combinedNote(image)).join("\n\n---\n\n")
+  return `# Taste reference library\n\nEach note is a generated reading plus the marks added on that image. The marks are context. They say which parts of the reading should matter most. Notes accumulate: a new image is merged in, and earlier notes stay.\n\n---\n\n${body}\n`
 }

@@ -68,6 +68,38 @@ export function Settings({
           />
         </label>
         <label>
+          Analysis models
+          <input
+            value={draft.analysisModels}
+            placeholder="openai/gpt-5.5, anthropic/claude-sonnet-4-6"
+            onChange={(event) => setDraft({ ...draft, analysisModels: event.target.value })}
+          />
+        </label>
+        <label>
+          Synthesis model
+          <input
+            value={draft.synthesisModel}
+            placeholder="openai/gpt-5.5"
+            onChange={(event) => setDraft({ ...draft, synthesisModel: event.target.value })}
+          />
+        </label>
+        <label>
+          Rule model
+          <input
+            value={draft.ruleModel}
+            placeholder="openai/gpt-5.5"
+            onChange={(event) => setDraft({ ...draft, ruleModel: event.target.value })}
+          />
+        </label>
+        <label>
+          Skill model
+          <input
+            value={draft.skillModel}
+            placeholder="openai/gpt-5.5"
+            onChange={(event) => setDraft({ ...draft, skillModel: event.target.value })}
+          />
+        </label>
+        <label>
           API key
           <input
             type="password"

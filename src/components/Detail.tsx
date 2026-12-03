@@ -19,6 +19,8 @@ export function Detail({
   onGeometry,
   onReread,
   onNeedKey,
+  onArchive,
+  onRestore,
   onRemove,
 }: {
   image: ImageRecord
@@ -33,16 +35,18 @@ export function Detail({
   onGeometry: (id: string, box: Box) => void
   onReread: () => void
   onNeedKey: () => void
+  onArchive: () => void
+  onRestore: () => void
   onRemove: () => void
 }) {
   const [draft, setDraft] = useState<Draft | null>(null)
   const [copied, setCopied] = useState(false)
-  const [confirming, setConfirming] = useState(false)
+  const [confirming, setConfirming] = useState<"archive" | "delete" | null>(null)
   const marks = marksInOrder(image.marks)
 
   useEffect(() => {
     setDraft(null)
-    setConfirming(false)
+    setConfirming(null)
     setCopied(false)
   }, [image.id])
 
@@ -244,20 +248,41 @@ export function Detail({
             ) : null}
           </section>
         </div>
-        <div className="side__foot">
-          {confirming ? (
+        <div className={`side__foot${confirming ? " is-confirm" : ""}`}>
+          {image.archived ? (
+            confirming === "delete" ? (
+              <>
+                <span>Delete this reference permanently? Export history will still name it.</span>
+                <button className="btn" type="button" onClick={() => setConfirming(null)}>
+                  Keep
+                </button>
+                <button className="btn btn--danger" type="button" onClick={onRemove}>
+                  Delete
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="btn" type="button" onClick={onRestore}>
+                  Restore to library
+                </button>
+                <button className="text-btn" type="button" onClick={() => setConfirming("delete")}>
+                  Delete permanently
+                </button>
+              </>
+            )
+          ) : confirming === "archive" ? (
             <>
-              <span>Remove this reference?</span>
-              <button className="btn" type="button" onClick={() => setConfirming(false)}>
+              <span>Archive this reference? It leaves future exports until you restore it.</span>
+              <button className="btn" type="button" onClick={() => setConfirming(null)}>
                 Keep
               </button>
-              <button className="btn btn--danger" type="button" onClick={onRemove}>
-                Remove
+              <button className="btn btn--danger" type="button" onClick={onArchive}>
+                Archive
               </button>
             </>
           ) : (
-            <button className="text-btn" type="button" onClick={() => setConfirming(true)}>
-              Remove reference
+            <button className="text-btn" type="button" onClick={() => setConfirming("archive")}>
+              Archive reference
             </button>
           )}
         </div>

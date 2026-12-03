@@ -1,12 +1,14 @@
 {
-  "name": "marked",
+  "name": "tasteskills",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "install-taste": "node scripts/install-taste.mjs",
+    "check": "node --experimental-strip-types scripts/check-library.ts"
   },
   "dependencies": {
     "react": "^19.1.0",

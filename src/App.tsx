@@ -1,38 +1,55 @@
 import { useEffect, useRef, useState } from "react"
-import { describeImage, fetchVision, imagePayload, writeSkill } from "./api"
+import { fetchTasteMarkdown, fetchTasteVersions, fetchVision, saveTasteFile } from "./api"
 import { Board } from "./components/Board"
 import { Detail } from "./components/Detail"
 import { Settings } from "./components/Settings"
 import { SkillView } from "./components/SkillView"
-import { corpusMarkdown, summaryFromReading } from "./combine"
-import { deleteImage, loadImages, putImage } from "./db"
+import { corpusMarkdown, libraryImages } from "./combine"
+import { deleteImage, loadBlob, loadImages, loadVersions, putImage, putVersion } from "./db"
 import { downloadText } from "./download"
+import { buildSkill, refreshSource } from "./exportSkill"
 import { acceptedType } from "./files"
+import { sha256Hex } from "./hash"
+import { duplicateTarget, storageKeyFor } from "./library"
 import { measureBlob } from "./measure"
 import { loadSettings, saveSettings } from "./settings"
-import { DEFAULT_SETTINGS, type Box, type Draft, type ImageRecord, type Settings as SettingsShape, type VisionInfo } from "./types"
+import { installCommand, LIBRARY_LIMIT } from "./taste"
+import { makeThumb } from "./thumbs"
+import {
+  DEFAULT_SETTINGS,
+  type Box,
+  type Draft,
+  type ImageRecord,
+  type Settings as SettingsShape,
+  type SkillVersion,
+  type VisionInfo,
+} from "./types"
 
-const SAMPLE_FILES = ["pills.png", "shadows.png", "type.png"]
-const MAX_IMAGES = 24
 const MAX_BYTES = 12 * 1024 * 1024
 
 export function App() {
   const [images, setImages] = useState<ImageRecord[]>([])
-  const [urls, setUrls] = useState<Record<string, string>>({})
+  const [thumbs, setThumbs] = useState<Record<string, string>>({})
+  const [fullSrc, setFullSrc] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [settings, setSettings] = useState<SettingsShape>(DEFAULT_SETTINGS)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [vision, setVision] = useState<VisionInfo | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [view, setView] = useState<"board" | "skill">("board")
-  const [skill, setSkill] = useState<string | null>(null)
+  const [view, setView] = useState<"library" | "skill">("library")
+  const [libraryMode, setLibraryMode] = useState<"active" | "archived">("active")
+  const [versions, setVersions] = useState<SkillVersion[]>([])
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
   const [skillState, setSkillState] = useState<"writing" | "done" | "error">("writing")
   const [skillError, setSkillError] = useState<string | null>(null)
+  const [progress, setProgress] = useState("Starting the export…")
+  const [exporting, setExporting] = useState(false)
   const [dragging, setDragging] = useState(false)
   const imagesRef = useRef<ImageRecord[]>([])
   const settingsRef = useRef(settings)
   const visionRef = useRef(vision)
+  const fullUrls = useRef<Record<string, string>>({})
   const inputRef = useRef<HTMLInputElement>(null)
   const queueRef = useRef<string[]>([])
   const runningRef = useRef(0)
@@ -44,16 +61,24 @@ export function App() {
     const stored = loadSettings()
     setSettings(stored)
     let cancelled = false
-    void loadImages()
-      .then((loaded) => {
+    void Promise.all([loadImages(), loadVersions()])
+      .then(async ([loaded, storedVersions]) => {
         if (cancelled) return
         loaded.sort((a, b) => a.createdAt - b.createdAt)
         imagesRef.current = loaded
         setImages(loaded)
-        const nextUrls: Record<string, string> = {}
-        for (const image of loaded) nextUrls[image.id] = URL.createObjectURL(image.blob)
-        setUrls(nextUrls)
+        const nextThumbs: Record<string, string> = {}
+        for (const image of loaded) {
+          if (image.thumb) nextThumbs[image.id] = URL.createObjectURL(image.thumb)
+        }
+        setThumbs(nextThumbs)
+        let history = storedVersions
+        if (history.length === 0) history = await hydrateVersions()
+        if (cancelled) return
+        setVersions(history)
+        setSelectedVersion(history.at(-1)?.number ?? null)
         setReady(true)
+        void ensureThumbs(loaded)
       })
       .catch(() => {
         if (cancelled) return
@@ -72,7 +97,16 @@ export function App() {
         if (!cancelled) setVision(info)
       })
       .catch(() => {
-        if (!cancelled) setVision({ configured: false, provider: null, model: null, source: null })
+        if (!cancelled) {
+          setVision({
+            configured: false,
+            provider: null,
+            model: null,
+            source: null,
+            models: [],
+            error: "The vision check failed.",
+          })
+        }
       })
     return () => {
       cancelled = true
@@ -82,7 +116,7 @@ export function App() {
   useEffect(() => {
     if (!ready || !vision || resumedRef.current) return
     resumedRef.current = true
-    const stuck = imagesRef.current.filter((image) => image.status === "reading")
+    const stuck = imagesRef.current.filter((image) => image.status === "reading" && !image.archived)
     if (stuck.length === 0) return
     if (!vision.configured) {
       for (const image of stuck) patch(image.id, { status: "ready" })
@@ -90,6 +124,28 @@ export function App() {
     }
     enqueue(stuck.map((image) => image.id))
   }, [ready, vision])
+
+  useEffect(() => {
+    if (!selectedId) {
+      setFullSrc(null)
+      return
+    }
+    const cached = fullUrls.current[selectedId]
+    if (cached) {
+      setFullSrc(cached)
+      return
+    }
+    let cancelled = false
+    void loadBlob(selectedId).then((blob) => {
+      if (cancelled || !blob) return
+      const url = URL.createObjectURL(blob)
+      fullUrls.current[selectedId] = url
+      setFullSrc(url)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId])
 
   useEffect(() => {
     let depth = 0
@@ -120,15 +176,25 @@ export function App() {
       const files = event.dataTransfer?.files
       if (files?.length) void ingest(Array.from(files))
     }
+    const paste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.tagName === "TEXTAREA" || target?.tagName === "INPUT" || target?.isContentEditable) return
+      const files = filesFromClipboard(event.clipboardData)
+      if (files.length === 0) return
+      event.preventDefault()
+      void ingest(files)
+    }
     window.addEventListener("dragenter", enter)
     window.addEventListener("dragover", over)
     window.addEventListener("dragleave", leave)
     window.addEventListener("drop", drop)
+    window.addEventListener("paste", paste)
     return () => {
       window.removeEventListener("dragenter", enter)
       window.removeEventListener("dragover", over)
       window.removeEventListener("dragleave", leave)
       window.removeEventListener("drop", drop)
+      window.removeEventListener("paste", paste)
     }
   }, [])
 
@@ -162,35 +228,59 @@ export function App() {
 
   async function readOne(id: string) {
     const image = imagesRef.current.find((item) => item.id === id)
-    if (!image) return
+    if (!image || image.isDuplicate) return
+    if (!visionRef.current?.configured) {
+      patch(id, {
+        status: "error",
+        error: visionRef.current?.error || "Export needs both vision models. Add the missing key.",
+      })
+      return
+    }
     patch(id, { status: "reading", error: undefined })
     try {
-      const payload = await imagePayload(image.blob)
-      const reading = await describeImage(settingsRef.current, {
-        name: image.name,
-        width: image.width,
-        height: image.height,
-        ...payload,
-      })
-      patch(id, {
-        status: "ready",
-        reading,
-        summary: summaryFromReading(reading),
-        readingSource: "model",
-        error: undefined,
+      await refreshSource(image, {
+        settings: settingsRef.current,
+        onProgress: () => undefined,
+        onImage: (imageId, partial) => patch(imageId, partial),
       })
     } catch (error) {
       patch(id, {
-        status: "ready",
+        status: "error",
         error: error instanceof Error ? error.message : "The reading failed.",
       })
     }
   }
 
+  async function ensureThumbs(list: ImageRecord[]) {
+    const missing = list.filter((image) => !image.thumb)
+    let cursor = 0
+    async function worker() {
+      while (cursor < missing.length) {
+        const image = missing[cursor]
+        cursor += 1
+        const blob = await loadBlob(image.id)
+        if (!blob) continue
+        try {
+          const thumb = await makeThumb(blob)
+          patch(image.id, { thumb })
+          setThumbs((current) => {
+            const previous = current[image.id]
+            if (previous) URL.revokeObjectURL(previous)
+            return { ...current, [image.id]: URL.createObjectURL(thumb) }
+          })
+        } catch {
+          continue
+        }
+      }
+    }
+    await Promise.all([worker(), worker()])
+  }
+
   async function ingest(files: File[]) {
-    const room = MAX_IMAGES - imagesRef.current.length
+    const activeCount = imagesRef.current.filter((image) => !image.archived).length
+    const room = LIBRARY_LIMIT - activeCount
     if (room <= 0) {
-      setNotice("Twenty-four references is the limit for one set.")
+      setNotice(`The library holds ${LIBRARY_LIMIT} references. Archive one to make room.`)
       return
     }
     const accepted: File[] = []
@@ -203,27 +293,45 @@ export function App() {
       accepted.push(file)
     }
     if (skipped > 0) {
-      setNotice("Some files were skipped. Use PNG, JPG, WebP, or GIF under 12MB, up to 24 images.")
+      setNotice(`Some files were skipped. Use PNG, JPG, WebP, or GIF under 12MB. The library holds ${LIBRARY_LIMIT}.`)
     }
     const configured = Boolean(visionRef.current?.configured)
+    const blocked = visionRef.current?.error || "Export needs both vision models. Add the missing key."
     const created: ImageRecord[] = []
     for (const file of accepted) {
       try {
         const measured = await measureBlob(file)
+        const thumb = await makeThumb(file)
+        const id = crypto.randomUUID()
+        const sha256 = await sha256Hex(file)
+        const duplicateOf = duplicateTarget([...imagesRef.current, ...created], sha256)
+        const basename = file.name || "reference"
         created.push({
-          id: crypto.randomUUID(),
-          name: file.name,
+          id,
+          name: basename,
+          basename,
+          storageKey: storageKeyFor(id),
           type: acceptedType(file) || file.type || "image/png",
+          bytes: file.size,
+          sha256,
           width: measured.width,
           height: measured.height,
+          isDuplicate: Boolean(duplicateOf),
+          duplicateOf,
+          rawNotes: [],
+          fusedNote: null,
+          fusedAt: null,
           createdAt: Date.now(),
-          blob: file,
-          status: configured ? "reading" : "ready",
-          summary: measured.summary,
+          thumb,
+          status: duplicateOf ? "ready" : configured ? "reading" : "error",
+          error: duplicateOf || configured ? undefined : blocked,
+          summary: duplicateOf ? `Duplicate of an earlier source` : measured.summary,
           reading: measured.reading,
           readingSource: "measured",
           marks: [],
+          archived: false,
         })
+        await putImage({ ...created[created.length - 1], blob: file })
       } catch {
         setNotice(`Could not read ${file.name}.`)
       }
@@ -232,13 +340,21 @@ export function App() {
     const next = [...imagesRef.current, ...created]
     imagesRef.current = next
     setImages(next)
-    setUrls((current) => {
+    setThumbs((current) => {
       const copy = { ...current }
-      for (const image of created) copy[image.id] = URL.createObjectURL(image.blob)
+      for (const image of created) {
+        if (image.thumb) copy[image.id] = URL.createObjectURL(image.thumb)
+      }
       return copy
     })
-    await Promise.all(created.map((image) => putImage(image)))
-    if (configured) enqueue(created.map((image) => image.id))
+    setLibraryMode("active")
+    setView("library")
+    setNotice(
+      created.length === 1
+        ? `Added ${created[0].name} to the library.`
+        : `Added ${created.length} references to the library.`,
+    )
+    if (configured) enqueue(created.filter((image) => !image.isDuplicate).map((image) => image.id))
   }
 
   function commitMark(draft: Draft) {
@@ -250,14 +366,16 @@ export function App() {
     const marks = draft.isNew
       ? [...image.marks, { id: draft.id, box: draft.box, text, createdAt: Date.now() }]
       : image.marks.map((mark) => (mark.id === draft.id ? { ...mark, box: draft.box, text } : mark))
-    patch(selectedId, { marks })
+    patch(selectedId, { marks, fusedNote: null, fusedAt: null })
+    if (visionRef.current?.configured) enqueue([selectedId])
   }
 
   function deleteMark(id: string) {
     if (!selectedId) return
     const image = imagesRef.current.find((item) => item.id === selectedId)
     if (!image) return
-    patch(selectedId, { marks: image.marks.filter((mark) => mark.id !== id) })
+    patch(selectedId, { marks: image.marks.filter((mark) => mark.id !== id), fusedNote: null, fusedAt: null })
+    if (visionRef.current?.configured) enqueue([selectedId])
   }
 
   function moveMark(id: string, box: Box) {
@@ -269,72 +387,126 @@ export function App() {
     })
   }
 
+  function archiveImage(id: string) {
+    patch(id, { archived: true, archivedAt: Date.now() })
+    setSelectedId(null)
+    setNotice("Archived. It stays saved and leaves the next export until you restore it.")
+  }
+
+  function restoreImage(id: string) {
+    const activeCount = imagesRef.current.filter((image) => !image.archived).length
+    if (activeCount >= LIBRARY_LIMIT) {
+      setNotice(`The library holds ${LIBRARY_LIMIT} references. Archive another before restoring this one.`)
+      return
+    }
+    patch(id, { archived: false, archivedAt: undefined })
+    setSelectedId(null)
+    setLibraryMode("active")
+    setNotice("Restored to the library.")
+  }
+
   function removeImage(id: string) {
     imagesRef.current = imagesRef.current.filter((image) => image.id !== id)
     setImages(imagesRef.current)
-    setUrls((current) => {
+    setThumbs((current) => {
       const url = current[id]
       if (url) URL.revokeObjectURL(url)
       const copy = { ...current }
       delete copy[id]
       return copy
     })
+    const full = fullUrls.current[id]
+    if (full) {
+      URL.revokeObjectURL(full)
+      delete fullUrls.current[id]
+    }
     void deleteImage(id)
     setSelectedId(null)
   }
 
   function readAll() {
     if (!visionRef.current?.configured) {
+      setNotice(visionRef.current?.error || "Export needs both vision models. Add the missing key.")
       setSettingsOpen(true)
       return
     }
-    const ids = imagesRef.current.filter((image) => image.readingSource !== "model").map((image) => image.id)
+    const ids = libraryImages(imagesRef.current)
+      .filter((image) => !image.isDuplicate && !image.fusedNote)
+      .map((image) => image.id)
     if (ids.length === 0) return
     for (const id of ids) patch(id, { status: "reading", error: undefined })
     enqueue(ids)
   }
 
-  async function onWriteSkill() {
-    if (imagesRef.current.length === 0) return
-    if (!visionRef.current?.configured) {
-      setSettingsOpen(true)
-      setNotice("A vision key writes the skill. The notes can still be downloaded.")
+  async function onExport() {
+    const active = libraryImages(imagesRef.current)
+    if (active.length === 0 || exporting) {
+      if (active.length === 0) setNotice("Add your own source before exporting. The library starts empty.")
       return
     }
     setView("skill")
+    setExporting(true)
     setSkillState("writing")
-    setSkill(null)
     setSkillError(null)
+    setProgress("Starting the export…")
     try {
-      const text = await writeSkill(settingsRef.current, corpusMarkdown(imagesRef.current), "marked")
-      setSkill(text)
+      const result = await buildSkill({
+        images: imagesRef.current,
+        settings: settingsRef.current,
+        configured: Boolean(visionRef.current?.configured),
+        blockedReason: visionRef.current?.error,
+        onProgress: (item) => setProgress(item.label),
+        onImage: (id, partial) => patch(id, partial),
+      })
+      const existing = await loadVersions()
+      const number = (existing.at(-1)?.number ?? 0) + 1
+      const previous = existing.at(-1)
+      const refs = active.map((image) => ({ id: image.id, name: image.name }))
+      const previousIds = new Set((previous?.images ?? []).map((image) => image.id))
+      const currentIds = new Set(refs.map((image) => image.id))
+      const version: SkillVersion = {
+        number,
+        createdAt: Date.now(),
+        imageCount: refs.length,
+        images: refs,
+        added: refs.filter((image) => !previousIds.has(image.id)),
+        removed: (previous?.images ?? []).filter((image) => !currentIds.has(image.id)),
+        markdown: result.markdown,
+        source: result.source,
+      }
+      await putVersion(version)
+      setVersions([...existing, version])
+      setSelectedVersion(number)
       setSkillState("done")
+      try {
+        await saveTasteFile(version)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "The repo file was not updated."
+        setNotice(`Version ${number} is saved in this browser. ${message}`)
+      }
     } catch (error) {
       setSkillState("error")
-      setSkillError(error instanceof Error ? error.message : "The skill could not be written.")
+      setSkillError(error instanceof Error ? error.message : "The skill could not be exported.")
+    } finally {
+      setExporting(false)
     }
   }
 
-  async function loadSamples() {
-    const present = new Set(imagesRef.current.map((image) => image.name))
-    const files = (
-      await Promise.all(
-        SAMPLE_FILES.filter((name) => !present.has(name)).map(async (name) => {
-          const response = await fetch(`/samples/${name}`)
-          if (!response.ok) throw new Error("missing sample")
-          return new File([await response.blob()], name, { type: "image/png" })
-        }),
-      )
-    ).filter(Boolean)
-    if (files.length === 0) {
-      setNotice("The sample references are already in the set.")
-      return
-    }
-    await ingest(files)
+  function openHistory() {
+    if (versions.length === 0) return
+    setView("skill")
+    setSkillState("done")
+    setSelectedVersion((current) => current ?? versions[versions.length - 1].number)
   }
 
+  const active = images.filter((image) => !image.archived)
+  const archived = images.filter((image) => image.archived)
+  const shown = libraryMode === "archived" ? archived : active
   const selected = images.find((image) => image.id === selectedId) ?? null
-  const needsModel = images.some((image) => image.readingSource !== "model")
+  const strip = selected?.archived ? archived : active
+  const detailUrls = { ...thumbs }
+  if (selected && fullSrc) detailUrls[selected.id] = fullSrc
+  const needsModel = active.some((image) => !image.isDuplicate && !image.fusedNote)
 
   return (
     <div className="app">
@@ -342,29 +514,27 @@ export function App() {
         <div className="brand">
           <span className="brand__mark" aria-hidden="true" />
           <div>
-            <strong>Marked</strong>
-            <em>Readings, with the parts you mean</em>
+            <strong>TasteSkills</strong>
+            <em>Living source library</em>
           </div>
         </div>
+        <p className="top__count">{ready ? `${active.length} sources` : "Opening the library…"}</p>
         <div className="top__actions">
           <button className="btn" type="button" onClick={() => setSettingsOpen(true)}>
             {vision?.configured ? `Vision · ${vision.provider}` : "Add vision key"}
           </button>
-          {images.length > 0 && needsModel ? (
-            <button className="btn" type="button" onClick={readAll}>
-              Read all
+          {versions.length > 0 ? (
+            <button className="btn" type="button" onClick={openHistory}>
+              Versions
             </button>
           ) : null}
           <button
-            className="btn"
+            className="btn btn--primary"
             type="button"
-            disabled={images.length === 0}
-            onClick={() => downloadText("marked-notes.md", corpusMarkdown(images))}
+            disabled={exporting || active.length === 0}
+            onClick={() => void onExport()}
           >
-            Download notes
-          </button>
-          <button className="btn btn--primary" type="button" disabled={images.length === 0} onClick={() => void onWriteSkill()}>
-            Write skill
+            {exporting ? "Exporting…" : "Export Skill"}
           </button>
         </div>
       </header>
@@ -376,21 +546,26 @@ export function App() {
           </button>
         </div>
       ) : null}
-      {!ready ? <p className="booting">Opening saved references…</p> : null}
+      {!ready ? <p className="booting">Opening the library…</p> : null}
       {ready && view === "skill" ? (
         <SkillView
           state={skillState}
-          skill={skill}
+          progress={progress}
           error={skillError}
-          onBack={() => setView("board")}
-          onRetry={() => void onWriteSkill()}
+          versions={versions}
+          selected={selectedVersion}
+          urls={thumbs}
+          install={installCommand(window.location.origin)}
+          onSelect={setSelectedVersion}
+          onBack={() => setView("library")}
+          onRetry={() => void onExport()}
         />
       ) : null}
-      {ready && view === "board" && selected ? (
+      {ready && view === "library" && selected ? (
         <Detail
           image={selected}
-          images={images}
-          urls={urls}
+          images={strip}
+          urls={detailUrls}
           vision={vision}
           paused={settingsOpen}
           onBack={() => setSelectedId(null)}
@@ -399,20 +574,33 @@ export function App() {
           onDelete={deleteMark}
           onGeometry={moveMark}
           onReread={() => {
+            if (!visionRef.current?.configured) {
+              setSettingsOpen(true)
+              return
+            }
             patch(selected.id, { status: "reading", error: undefined })
             enqueue([selected.id])
           }}
           onNeedKey={() => setSettingsOpen(true)}
+          onArchive={() => archiveImage(selected.id)}
+          onRestore={() => restoreImage(selected.id)}
           onRemove={() => removeImage(selected.id)}
         />
       ) : null}
-      {ready && view === "board" && !selected ? (
+      {ready && view === "library" && !selected ? (
         <Board
-          images={images}
-          urls={urls}
+          images={shown}
+          urls={thumbs}
+          archived={libraryMode === "archived"}
+          archivedCount={archived.length}
+          needsModel={needsModel}
           onOpen={setSelectedId}
           onBrowse={() => inputRef.current?.click()}
-          onSamples={() => void loadSamples()}
+          onReadAll={readAll}
+          onDownload={() => downloadText("tasteskills-notes.md", corpusMarkdown(images))}
+          onShowArchived={() => setLibraryMode("archived")}
+          onShowActive={() => setLibraryMode("active")}
+          onRestore={restoreImage}
         />
       ) : null}
       <input
@@ -430,8 +618,8 @@ export function App() {
       {dragging ? (
         <div className="dropveil">
           <div>
-            <strong>Drop references</strong>
-            <span>They’ll be read, then you can mark what matters.</span>
+            <strong>Add your own sources</strong>
+            <span>They stay in the library. Nothing is seeded, and nothing already here is replaced.</span>
           </div>
         </div>
       ) : null}
@@ -449,4 +637,34 @@ export function App() {
       ) : null}
     </div>
   )
+}
+
+async function hydrateVersions(): Promise<SkillVersion[]> {
+  try {
+    const remote = await fetchTasteVersions()
+    const full: SkillVersion[] = []
+    for (const entry of remote) {
+      const markdown = await fetchTasteMarkdown(entry.number)
+      if (!markdown) continue
+      const version: SkillVersion = { ...entry, markdown }
+      await putVersion(version)
+      full.push(version)
+    }
+    return full.sort((a, b) => a.number - b.number)
+  } catch {
+    return []
+  }
+}
+
+function filesFromClipboard(data: DataTransfer | null): File[] {
+  if (!data) return []
+  const direct = Array.from(data.files)
+  if (direct.length > 0) return direct
+  const files: File[] = []
+  for (const item of Array.from(data.items)) {
+    if (item.kind !== "file") continue
+    const file = item.getAsFile()
+    if (file) files.push(file)
+  }
+  return files
 }
