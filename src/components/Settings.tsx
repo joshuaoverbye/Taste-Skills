@@ -10,9 +10,11 @@ export function Settings({
   value: SettingsShape
   vision: VisionInfo | null
   onClose: () => void
-  onSave: (settings: SettingsShape) => void
+  onSave: (settings: SettingsShape) => Promise<VisionInfo>
 }) {
   const [draft, setDraft] = useState(value)
+  const [checking, setChecking] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -31,7 +33,24 @@ export function Settings({
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault()
-          onSave(draft)
+          if (checking) return
+          setChecking(true)
+          setResult(null)
+          void onSave(draft)
+            .then((info) => {
+              setResult(
+                info.configured
+                  ? { ok: true, text: `Key accepted: ${info.provider ?? "openrouter"}` }
+                  : { ok: false, text: info.error || "The key was not accepted." },
+              )
+            })
+            .catch((error: unknown) => {
+              setResult({
+                ok: false,
+                text: error instanceof Error && error.message ? error.message : "The vision check failed.",
+              })
+            })
+            .finally(() => setChecking(false))
         }}
       >
         <p className="eyebrow">Vision</p>
@@ -41,7 +60,12 @@ export function Settings({
           stays on this machine. A key that starts with sk-or- is always sent to OpenRouter, even if
           Provider is set to OpenAI or Anthropic.
         </p>
-        {vision?.error ? <p className="sheet__status sheet__status--error">{vision.error}</p> : null}
+        {checking ? <p className="sheet__status">Checking the key…</p> : null}
+        {result ? (
+          <p className={result.ok ? "sheet__status" : "sheet__status sheet__status--error"}>{result.text}</p>
+        ) : vision?.error ? (
+          <p className="sheet__status sheet__status--error">{vision.error}</p>
+        ) : null}
         {vision?.source === "environment" && !draft.apiKey && !vision.error ? (
           <p className="sheet__status">
             Using {vision.provider} from the environment{vision.model ? ` · ${vision.model}` : ""}.
@@ -123,8 +147,8 @@ export function Settings({
           <button className="btn" type="button" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn btn--primary" type="submit">
-            Save
+          <button className="btn btn--primary" type="submit" disabled={checking}>
+            {checking ? "Checking…" : "Save"}
           </button>
         </div>
       </form>

@@ -9,6 +9,17 @@ export function storageKeyFor(id: string): string {
   return `idb://tasteskills/blobs/${id}`
 }
 
+export function sourcesNeedingRead(
+  images: Array<Pick<ImageRecord, "id" | "archived" | "isDuplicate" | "status" | "fusedNote">>,
+): string[] {
+  return images
+    .filter((image) => {
+      if (image.archived || image.isDuplicate || image.status === "reading") return false
+      return image.status === "error" || !image.fusedNote
+    })
+    .map((image) => image.id)
+}
+
 export function libraryAfterOpen(stored: unknown): ImageRecord[] {
   if (!Array.isArray(stored) || stored.length === 0) return freshLibraryItems()
   return stored.map((row) => normalizeImage(row)).filter((row): row is ImageRecord => row !== null)

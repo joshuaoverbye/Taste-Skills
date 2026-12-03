@@ -10,7 +10,7 @@ import { downloadText } from "./download"
 import { buildSkill, refreshSource } from "./exportSkill"
 import { acceptedType } from "./files"
 import { sha256Hex } from "./hash"
-import { duplicateTarget, storageKeyFor } from "./library"
+import { duplicateTarget, sourcesNeedingRead, storageKeyFor } from "./library"
 import { measureBlob } from "./measure"
 import { loadSettings, saveSettings } from "./settings"
 import { installCommand, LIBRARY_LIMIT } from "./taste"
@@ -94,19 +94,19 @@ export function App() {
     let cancelled = false
     void fetchVision(settings)
       .then((info) => {
-        if (!cancelled) setVision(info)
+        if (cancelled) return
+        applyVision(info)
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
-          setVision({
-            configured: false,
-            provider: null,
-            model: null,
-            source: null,
-            models: [],
-            error: error instanceof Error && error.message ? error.message : "The vision check failed.",
-          })
-        }
+        if (cancelled) return
+        applyVision({
+          configured: false,
+          provider: null,
+          model: null,
+          source: null,
+          models: [],
+          error: error instanceof Error && error.message ? error.message : "The vision check failed.",
+        })
       })
     return () => {
       cancelled = true
@@ -207,6 +207,16 @@ export function App() {
     })
     imagesRef.current = next
     setImages(next)
+  }
+
+  function applyVision(info: VisionInfo) {
+    visionRef.current = info
+    setVision(info)
+    if (!info.configured) return
+    const ids = sourcesNeedingRead(imagesRef.current)
+    if (ids.length === 0) return
+    for (const id of ids) patch(id, { status: "reading", error: undefined })
+    enqueue(ids)
   }
 
   function enqueue(ids: string[]) {
@@ -636,10 +646,27 @@ export function App() {
           value={settings}
           vision={vision}
           onClose={() => setSettingsOpen(false)}
-          onSave={(next) => {
+          onSave={async (next) => {
+            setNotice(null)
             setSettings(next)
             saveSettings(next)
-            setSettingsOpen(false)
+            settingsRef.current = next
+            try {
+              const info = await fetchVision(next)
+              applyVision(info)
+              return info
+            } catch (error) {
+              const info: VisionInfo = {
+                configured: false,
+                provider: null,
+                model: null,
+                source: null,
+                models: [],
+                error: error instanceof Error && error.message ? error.message : "The vision check failed.",
+              }
+              applyVision(info)
+              return info
+            }
           }}
         />
       ) : null}
