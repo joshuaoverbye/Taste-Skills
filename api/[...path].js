@@ -162,6 +162,38 @@ var SKILL_HEADINGS = [
   "Forbidden shortcuts",
   "Generation checklist"
 ];
+var FLOOR_RULES = `These are floor rules. Image-derived rules may tighten or specialize them, but they must not remove or contradict them.
+
+**Spacing**
+
+- Make every gap, padding, and margin a multiple of 4px.
+- Use only these steps: 4, 8, 12, 16, 24, 32, 48, 64.
+- Make paragraph and block gaps larger than single-line spacing.
+- When a list item sits next to another list item (bullets, checklists, toggles, numbered lists, or lists of pages and rows), use a smaller gap than between paragraphs, so lists chunk together while paragraphs keep room to breathe.
+
+**Type**
+
+- Use three roles.
+- Use a sans for UI and body. Fallback stack: system-ui, -apple-system, "Segoe UI", sans-serif.
+- Use a serif or a display face for long reading and for headlines when the references call for it. Fallback stack: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif.
+- Use a mono for code and figures. Fallback stack: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace.
+- Set body text at 16px or larger, with line-height about 1.5.
+- Write headings in sentence case.
+- Use one fixed type scale. Do not invent ad-hoc sizes.
+
+**Text color**
+
+- Never use pure #000 or pure #fff for text on a surface.
+- Set body text to a warm near-black, around #1a1a1a to #37352f.
+- Keep muted text at a contrast of at least 4.5:1.
+- Tint neutrals slightly toward the dominant hue of the references instead of using a flat gray.
+
+**Color tokens**
+
+- Define the same token names in every palette, including light and dark: bg, surface, border, text, text-muted, accent, success, warning, danger.
+- Make components reference only these names, never a raw hex.
+- Take the values from the reference images. The names and this rule stay fixed.
+- Use one accent color unless the references clearly use more.`;
 
 // src/models.ts
 var DEFAULT_ANALYSIS_MODELS = ["openai/gpt-5.5", "anthropic/claude-sonnet-4-6"];
@@ -425,6 +457,11 @@ async function writeSkill(resolved, notes) {
     "Do not include image bytes, base64, data URIs, or markdown image embeds.",
     "Frontmatter may contain only name and description.",
     "The description must say to use this skill whenever asked to build, design, restyle, or review a website, UI, screen, component, or visual design.",
+    "A fixed floor-rules block is inserted by code as the first content of ## Non-negotiable defaults. Do not write that block, do not restate it, and do not wrap it in comments.",
+    "Write image-derived rules that stay consistent with the floor: specific px values on the 4px steps 4, 8, 12, 16, 24, 32, 48, and 64; specific values for the tokens bg, surface, border, text, text-muted, accent, success, warning, and danger; and font choices for the sans, serif, and mono roles.",
+    "Image-derived rules may tighten or specialize the floor. They must not remove or contradict it.",
+    "The floor text, for your awareness only, is:",
+    FLOOR_RULES,
     "Use these headings exactly, in this order, and no others:",
     "",
     SKILL_SECTIONS,

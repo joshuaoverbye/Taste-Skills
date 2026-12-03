@@ -24,7 +24,7 @@ Or, after an export has written the file:
 node scripts/install-taste.mjs /path/to/your/project
 ```
 
-The canonical path is `.cursor/skills/taste/SKILL.md`. The description tells an agent to apply the skill when asked to build a website, UI, or visual design. The file’s frontmatter is only `name` and `description`. The body uses Taste’s section headings: Use this skill when; Core directive; Non-negotiable defaults; Typography; Color; Surfaces, shadows, and borders; Layout, spacing, and density; Details, states, and components; Content neutrality; Forbidden shortcuts; Generation checklist.
+The canonical path is `.cursor/skills/taste/SKILL.md`. The description tells an agent to apply the skill when asked to build a website, UI, or visual design. The file’s frontmatter is only `name` and `description`. The body uses Taste’s section headings: Use this skill when; Core directive; Non-negotiable defaults; Typography; Color; Surfaces, shadows, and borders; Layout, spacing, and density; Details, states, and components; Content neutrality; Forbidden shortcuts; Generation checklist. Every export also gets a fixed floor-rules block, written by code, as the first content of Non-negotiable defaults. It covers the 4px spacing scale, three type roles, text color, and the token names bg, surface, border, text, text-muted, accent, success, warning, and danger. Image-derived rules may tighten that floor. They do not replace it.
 
 ## Develop
 

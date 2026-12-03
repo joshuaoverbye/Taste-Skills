@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { handleTaste } from "./taste"
-import { SKILL_HEADINGS } from "../src/skillFormat"
+import { FLOOR_RULES, SKILL_HEADINGS } from "../src/skillFormat"
 import {
   DEFAULT_RULE_MODEL,
   DEFAULT_SKILL_MODEL,
@@ -258,6 +258,11 @@ async function writeSkill(resolved: Resolved, notes: string): Promise<string> {
     "Do not include image bytes, base64, data URIs, or markdown image embeds.",
     "Frontmatter may contain only name and description.",
     "The description must say to use this skill whenever asked to build, design, restyle, or review a website, UI, screen, component, or visual design.",
+    "A fixed floor-rules block is inserted by code as the first content of ## Non-negotiable defaults. Do not write that block, do not restate it, and do not wrap it in comments.",
+    "Write image-derived rules that stay consistent with the floor: specific px values on the 4px steps 4, 8, 12, 16, 24, 32, 48, and 64; specific values for the tokens bg, surface, border, text, text-muted, accent, success, warning, and danger; and font choices for the sans, serif, and mono roles.",
+    "Image-derived rules may tighten or specialize the floor. They must not remove or contradict it.",
+    "The floor text, for your awareness only, is:",
+    FLOOR_RULES,
     "Use these headings exactly, in this order, and no others:",
     "",
     SKILL_SECTIONS,

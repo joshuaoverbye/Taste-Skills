@@ -4,7 +4,7 @@ import { chunkRuleResults, chunkSynthesizedNotes } from "../src/chunking.ts"
 import { duplicateTarget, freshLibraryItems, libraryAfterOpen, normalizeImage, sourcesNeedingRead } from "../src/library.ts"
 import { analysisModelList, providerForRequestKey, resolveModelAccess } from "../src/models.ts"
 import { HOSTED_API_MESSAGE, visionFailureMessage } from "../src/visionError.ts"
-import { SKILL_HEADINGS, validateSkillMarkdown } from "../src/skillFormat.ts"
+import { FLOOR_RULES, FLOOR_RULES_END, FLOOR_RULES_START, SKILL_HEADINGS, validateSkillMarkdown } from "../src/skillFormat.ts"
 
 assert.equal(freshLibraryItems().length, 0)
 assert.equal(libraryAfterOpen([]).length, 0)
@@ -123,9 +123,32 @@ const parsed = analysisModelList("only-one")
 assert.ok(parsed.error)
 
 const headings = SKILL_HEADINGS.map((heading) => `## ${heading}\n\nUse a specific constraint.`).join("\n\n")
-const skill = validateSkillMarkdown(`---\nname: "taste"\ndescription: "Quiet rules."\n---\n\n# Taste\n\n${headings}\n`)
+const skill = validateSkillMarkdown(`---\nname: "other"\ndescription: "Quiet rules."\nextra: no\n---\n\n# Taste\n\n${headings}\n`)
 assert.match(skill, /website, UI/)
 assert.equal(skill.includes("data:image"), false)
+assert.equal(skill.split(FLOOR_RULES_START).length - 1, 1)
+assert.ok(skill.includes(FLOOR_RULES))
+const again = validateSkillMarkdown(skill)
+assert.equal(again.split(FLOOR_RULES_START).length - 1, 1)
+assert.equal(again.split(FLOOR_RULES_END).length - 1, 1)
+const foundHeadings = [...again.matchAll(/^## (.+)$/gm)].map((match) => match[1])
+assert.deepEqual(foundHeadings, [...SKILL_HEADINGS])
+const frontmatter = again.match(/^---\n([\s\S]*?)\n---/)
+assert.ok(frontmatter)
+assert.deepEqual(
+  frontmatter[1].split("\n").map((line) => line.slice(0, line.indexOf(":"))),
+  ["name", "description"],
+)
+assert.match(frontmatter[1], /^name: "taste"$/m)
+const emptyDefaults = SKILL_HEADINGS.map((heading) =>
+  heading === "Non-negotiable defaults" ? `## ${heading}\n` : `## ${heading}\n\nKeep this.`,
+).join("\n")
+const withEmpty = validateSkillMarkdown(`---\nname: "taste"\ndescription: "Build a website UI."\n---\n\n# Taste\n\n${emptyDefaults}\n`)
+const defaultsAt = withEmpty.indexOf("## Non-negotiable defaults")
+const floorAt = withEmpty.indexOf(FLOOR_RULES_START)
+const nextHeading = withEmpty.indexOf("## Typography")
+assert.ok(defaultsAt >= 0 && floorAt > defaultsAt && floorAt < nextHeading)
+assert.equal(withEmpty.split(FLOOR_RULES_START).length - 1, 1)
 assert.throws(() => validateSkillMarkdown("# Taste\n\nNo frontmatter."))
 
 console.log("library checks passed")
