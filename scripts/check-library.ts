@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { chunkRuleResults, chunkSynthesizedNotes } from "../src/chunking.ts"
 import { duplicateTarget, freshLibraryItems, libraryAfterOpen, normalizeImage } from "../src/library.ts"
-import { analysisModelList, resolveModelAccess } from "../src/models.ts"
+import { analysisModelList, providerForRequestKey, resolveModelAccess } from "../src/models.ts"
+import { HOSTED_API_MESSAGE, visionFailureMessage } from "../src/visionError.ts"
 import { SKILL_HEADINGS, validateSkillMarkdown } from "../src/skillFormat.ts"
 
 assert.equal(freshLibraryItems().length, 0)
@@ -60,6 +61,51 @@ assert.equal(duplicateTarget([original], "abc", "a"), null)
 const missing = resolveModelAccess({ model: "anthropic/claude-sonnet-4-6", env: {} })
 assert.equal(missing.ok, false)
 if (!missing.ok) assert.match(missing.error, /Anthropic/)
+
+const routerDespiteOpenAI = resolveModelAccess({
+  model: "anthropic/claude-sonnet-4-6",
+  requestKey: "sk-or-test",
+  requestProvider: "openai",
+  env: {},
+})
+assert.equal(routerDespiteOpenAI.ok, true)
+if (routerDespiteOpenAI.ok) {
+  assert.equal(routerDespiteOpenAI.provider, "openrouter")
+  assert.equal(routerDespiteOpenAI.apiModel, "anthropic/claude-sonnet-4.6")
+}
+
+const routerDespiteAnthropic = resolveModelAccess({
+  model: "openai/gpt-5.5",
+  requestKey: "sk-or-test",
+  requestProvider: "anthropic",
+  env: {},
+})
+assert.equal(routerDespiteAnthropic.ok, true)
+if (routerDespiteAnthropic.ok) {
+  assert.equal(routerDespiteAnthropic.provider, "openrouter")
+  assert.equal(routerDespiteAnthropic.apiModel, "openai/gpt-5.5")
+}
+
+const directAnthropic = resolveModelAccess({
+  model: "anthropic/claude-sonnet-4-6",
+  requestKey: "sk-ant-test",
+  requestProvider: "anthropic",
+  env: {},
+})
+assert.equal(directAnthropic.ok, true)
+if (directAnthropic.ok) {
+  assert.equal(directAnthropic.provider, "anthropic")
+  assert.equal(directAnthropic.apiModel, "claude-sonnet-4-6")
+}
+
+assert.equal(providerForRequestKey("sk-or-test", "openai"), "openrouter")
+assert.equal(providerForRequestKey("sk-or-test", "anthropic"), "openrouter")
+assert.equal(providerForRequestKey("sk-ant-test", "anthropic"), "anthropic")
+assert.equal(providerForRequestKey("sk-test", "openai"), "openai")
+
+assert.equal(visionFailureMessage(404, "Not Found"), HOSTED_API_MESSAGE)
+assert.equal(visionFailureMessage(500, "plain text"), HOSTED_API_MESSAGE)
+assert.equal(visionFailureMessage(400, JSON.stringify({ error: "Cannot read with openai/gpt-5.5." })), "Cannot read with openai/gpt-5.5.")
 
 const parsed = analysisModelList("only-one")
 assert.ok(parsed.error)

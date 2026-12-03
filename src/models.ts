@@ -39,6 +39,11 @@ export function vendorForModel(model: string): "openai" | "anthropic" | "other" 
   return "other"
 }
 
+export function openRouterModel(model: string): string {
+  if (model === "anthropic/claude-sonnet-4-6") return "anthropic/claude-sonnet-4.6"
+  return model
+}
+
 export function resolveModelAccess(input: {
   model: string
   requestKey?: string
@@ -62,7 +67,7 @@ export function resolveModelAccess(input: {
   }
   const router = input.env.openrouter?.trim()
   if (router) {
-    return { ok: true, provider: "openrouter", key: router, apiModel: model, source: "environment" }
+    return { ok: true, provider: "openrouter", key: router, apiModel: openRouterModel(model), source: "environment" }
   }
   return { ok: false, error: missingKeyMessage(model) }
 }
@@ -74,9 +79,9 @@ function requestAccess(
   provider: string | undefined,
 ): ModelAccess | null {
   if (!key) return null
-  const inferred = provider === "openrouter" || provider === "openai" || provider === "anthropic" ? provider : inferProvider(key)
+  const inferred = providerForRequestKey(key, provider)
   if (inferred === "openrouter") {
-    return { ok: true, provider: "openrouter", key, apiModel: model, source: "request" }
+    return { ok: true, provider: "openrouter", key, apiModel: openRouterModel(model), source: "request" }
   }
   if (inferred === vendor) {
     return { ok: true, provider: inferred, key, apiModel: stripVendor(model), source: "request" }
@@ -99,6 +104,12 @@ export function inferProvider(key: string): ProviderName {
   if (key.startsWith("sk-ant-")) return "anthropic"
   if (key.startsWith("sk-or-")) return "openrouter"
   return "openai"
+}
+
+export function providerForRequestKey(key: string, requested: string | undefined): ProviderName {
+  if (key.startsWith("sk-or-")) return "openrouter"
+  if (requested === "openrouter" || requested === "openai" || requested === "anthropic") return requested
+  return inferProvider(key)
 }
 
 function stripVendor(model: string): string {
