@@ -38,9 +38,11 @@ export function Settings({
         <h2 id="vision-title">Generate the readings</h2>
         <p className="sheet__lead">
           A key lets each image get a written description. Marks still work without one. A key typed here
-          stays on this machine and is only sent to the provider you choose.
+          stays on this machine. A key that starts with sk-or- is always sent to OpenRouter, even if
+          Provider is set to OpenAI or Anthropic.
         </p>
-        {vision?.source === "environment" && !draft.apiKey ? (
+        {vision?.error ? <p className="sheet__status sheet__status--error">{vision.error}</p> : null}
+        {vision?.source === "environment" && !draft.apiKey && !vision.error ? (
           <p className="sheet__status">
             Using {vision.provider} from the environment{vision.model ? ` · ${vision.model}` : ""}.
           </p>

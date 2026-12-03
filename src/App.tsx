@@ -96,7 +96,7 @@ export function App() {
       .then((info) => {
         if (!cancelled) setVision(info)
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
           setVision({
             configured: false,
@@ -104,7 +104,7 @@ export function App() {
             model: null,
             source: null,
             models: [],
-            error: "The vision check failed.",
+            error: error instanceof Error && error.message ? error.message : "The vision check failed.",
           })
         }
       })
@@ -479,7 +479,10 @@ export function App() {
       setSelectedVersion(number)
       setSkillState("done")
       try {
-        await saveTasteFile(version)
+        const saved = await saveTasteFile(version)
+        if (!saved.saved) {
+          setNotice(`Version ${number} is saved in this browser. ${saved.reason ?? "The repo file was not updated."}`)
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : "The repo file was not updated."
         setNotice(`Version ${number} is saved in this browser. ${message}`)
@@ -538,6 +541,11 @@ export function App() {
           </button>
         </div>
       </header>
+      {vision?.error && !notice ? (
+        <div className="banner">
+          <span>{vision.error}</span>
+        </div>
+      ) : null}
       {notice ? (
         <div className="banner">
           <span>{notice}</span>

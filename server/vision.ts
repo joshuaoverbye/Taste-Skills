@@ -7,6 +7,8 @@ import {
   DEFAULT_SYNTHESIS_MODEL,
   analysisModelList,
   namedModel,
+  openRouterModel,
+  providerForRequestKey,
   resolveModelAccess,
   type ProviderName,
 } from "../src/models"
@@ -112,11 +114,12 @@ export function resolveVision(
   const modelOverride = input.model?.trim()
   const headerKey = input.key?.trim()
   if (headerKey) {
-    const provider = (isProvider(requested) ? requested : inferProvider(headerKey)) as ProviderName
+    const provider = providerForRequestKey(headerKey, requested)
+    const model = modelOverride || DEFAULT_MODELS[provider]
     return {
       provider,
       key: headerKey,
-      model: modelOverride || DEFAULT_MODELS[provider],
+      model: provider === "openrouter" ? openRouterModel(model) : model,
       source: "request",
     }
   }
@@ -126,10 +129,11 @@ export function resolveVision(
   for (const provider of order) {
     const key = envKey(env, provider)
     if (!key) continue
+    const model = modelOverride || DEFAULT_MODELS[provider]
     return {
       provider,
       key,
-      model: modelOverride || DEFAULT_MODELS[provider],
+      model: provider === "openrouter" ? openRouterModel(model) : model,
       source: "environment",
     }
   }
@@ -440,12 +444,6 @@ function envKey(env: Env, provider: ProviderName): string | undefined {
         : "ANTHROPIC_API_KEY"
   const value = env[name]?.trim()
   return value || undefined
-}
-
-function inferProvider(key: string): ProviderName {
-  if (key.startsWith("sk-ant-")) return "anthropic"
-  if (key.startsWith("sk-or-")) return "openrouter"
-  return "openai"
 }
 
 function isProvider(value: string | undefined): value is ProviderName {

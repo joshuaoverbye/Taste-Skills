@@ -1,10 +1,18 @@
 import { analysisModelList, namedModel, DEFAULT_RULE_MODEL, DEFAULT_SKILL_MODEL } from "./models"
 import type { Settings, VisionInfo } from "./types"
+import { HOSTED_API_MESSAGE, visionFailureMessage } from "./visionError"
+
+export { HOSTED_API_MESSAGE, visionFailureMessage }
 
 export async function fetchVision(settings: Settings): Promise<VisionInfo> {
   const response = await fetch("/api/vision", { headers: visionHeaders(settings) })
-  if (!response.ok) throw new Error(await readError(response, "Could not check the vision key."))
-  return (await response.json()) as VisionInfo
+  const body = await response.text()
+  if (!response.ok) throw new Error(visionFailureMessage(response.status, body))
+  try {
+    return JSON.parse(body) as VisionInfo
+  } catch {
+    throw new Error(HOSTED_API_MESSAGE)
+  }
 }
 
 export async function analyzeImage(
@@ -92,13 +100,15 @@ export async function saveTasteFile(version: {
   removed: { id: string; name: string }[]
   markdown: string
   source: "model" | "compiled"
-}): Promise<void> {
+}): Promise<{ saved: boolean; reason?: string }> {
   const response = await fetch("/api/taste/save", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(version),
   })
-  if (!response.ok) throw new Error(await readError(response, "The skill file could not be saved."))
+  const payload = (await response.json().catch(() => ({}))) as { saved?: boolean; reason?: string; error?: string }
+  if (!response.ok) throw new Error(payload.error?.trim() || "The skill file could not be saved.")
+  return { saved: payload.saved !== false, reason: payload.reason }
 }
 
 export async function fetchTasteVersions(): Promise<
@@ -160,7 +170,11 @@ export async function imagePayload(blob: Blob): Promise<{ mediaType: string; dat
         0.86,
       )
     })
-    return { mediaType: "image/jpeg", dataBase64: await blobToBase64(jpeg) }
+    const dataBase64 = await blobToBase64(jpeg)
+    if (dataBase64.length > 3_000_000) {
+      throw new Error("That image is still too large to send. The hosted API accepts about 4.5MB per request.")
+    }
+    return { mediaType: "image/jpeg", dataBase64 }
   } finally {
     bitmap.close()
   }

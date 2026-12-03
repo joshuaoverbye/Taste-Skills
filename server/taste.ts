@@ -67,13 +67,27 @@ export async function handleTaste(req: IncomingMessage, res: ServerResponse, url
       file: filenameFor(number),
     }
     const text = markdown.endsWith("\n") ? markdown : `${markdown}\n`
-    await mkdir(VERSIONS, { recursive: true })
-    await writeFile(path.join(VERSIONS, entry.file), text, "utf8")
-    await writeFile(LATEST, text, "utf8")
-    const index = await readIndex()
-    const next = [...index.filter((item) => item.number !== number), entry].sort((a, b) => a.number - b.number)
-    await writeFile(INDEX, `${JSON.stringify(next, null, 2)}\n`, "utf8")
-    send(res, 200, { ok: true, path: "skills/taste/SKILL.md", file: entry.file })
+    try {
+      await mkdir(VERSIONS, { recursive: true })
+      await writeFile(path.join(VERSIONS, entry.file), text, "utf8")
+      await writeFile(LATEST, text, "utf8")
+      const index = await readIndex()
+      const next = [...index.filter((item) => item.number !== number), entry].sort((a, b) => a.number - b.number)
+      await writeFile(INDEX, `${JSON.stringify(next, null, 2)}\n`, "utf8")
+      send(res, 200, { ok: true, saved: true, path: "skills/taste/SKILL.md", file: entry.file })
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? String(error.code) : ""
+      send(res, 200, {
+        ok: true,
+        saved: false,
+        reason:
+          code === "EROFS" || code === "EACCES" || code === "EPERM" || process.env.VERCEL
+            ? "This host cannot write skills/taste/SKILL.md. The skill stays in this browser. Use Download or Copy."
+            : error instanceof Error
+              ? error.message
+              : "The skill file could not be written.",
+      })
+    }
     return true
   }
 

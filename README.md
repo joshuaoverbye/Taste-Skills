@@ -34,7 +34,9 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Set `OPENROUTER_API_KEY`, or both `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, so both analysis models can run. A key typed in Vision overrides that provider. An OpenRouter key can call both default models.
+Set `OPENROUTER_API_KEY`, or both `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, so both analysis models can run. A key typed in Vision is sent with each request. A key that starts with `sk-or-` is always OpenRouter, even if the Provider menu says otherwise. On OpenRouter, `anthropic/claude-sonnet-4-6` is sent as `anthropic/claude-sonnet-4.6`. Direct Anthropic still uses `claude-sonnet-4-6`.
+
+The hosted site (`api/[...path].ts`) serves the same `/api/*` routes as `npm run dev`. No Vercel env vars are required if the key is typed in Vision. Optional env keys above still work. The function `maxDuration` is 60 seconds, which is the Hobby plan cap. Writing `skills/taste/SKILL.md` is skipped on the read-only host; Download and Copy still work. Images are resized to a JPEG before they are sent so they stay under the 4.5MB request limit.
 
 Optional env: `ANALYSIS_MODELS`, `SYNTHESIS_MODEL`, `RULE_MODEL`, `SKILL_MODEL`.
 
