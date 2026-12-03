@@ -4,6 +4,7 @@ import { chunkRuleResults, chunkSynthesizedNotes } from "../src/chunking.ts"
 import { duplicateTarget, freshLibraryItems, libraryAfterOpen, normalizeImage, sourcesNeedingRead } from "../src/library.ts"
 import { analysisModelList, providerForRequestKey, resolveModelAccess } from "../src/models.ts"
 import { HOSTED_API_MESSAGE, visionFailureMessage } from "../src/visionError.ts"
+import { skillFailureMessage, withOneRetry } from "../src/retryStep.ts"
 import { FLOOR_RULES, FLOOR_RULES_END, FLOOR_RULES_START, SKILL_HEADINGS, validateSkillMarkdown } from "../src/skillFormat.ts"
 
 assert.equal(freshLibraryItems().length, 0)
@@ -150,5 +151,41 @@ const nextHeading = withEmpty.indexOf("## Typography")
 assert.ok(defaultsAt >= 0 && floorAt > defaultsAt && floorAt < nextHeading)
 assert.equal(withEmpty.split(FLOOR_RULES_START).length - 1, 1)
 assert.throws(() => validateSkillMarkdown("# Taste\n\nNo frontmatter."))
+
+assert.equal(
+  skillFailureMessage(504, "Vercel Runtime Timeout Error: Task timed out after 60 seconds", "rule extraction for chunk_01"),
+  "The model took too long on rule extraction for chunk_01. Try again.",
+)
+assert.equal(
+  skillFailureMessage(500, "A server error has occurred\nFUNCTION_INVOCATION_FAILED", "the skill write"),
+  "The model took too long on the skill write. Try again.",
+)
+assert.equal(
+  skillFailureMessage(400, JSON.stringify({ error: "Cannot read with openai/gpt-5.5. Add an OpenAI key." }), "rule merge"),
+  "Cannot read with openai/gpt-5.5. Add an OpenAI key.",
+)
+let attempts = 0
+const recovered = await withOneRetry("rule extraction for chunk_02", async () => {
+  attempts += 1
+  if (attempts === 1) throw new Error("The model took too long on rule extraction. Try again.")
+  return "rules"
+})
+assert.equal(recovered, "rules")
+assert.equal(attempts, 2)
+await assert.rejects(
+  withOneRetry("rule extraction for chunk_03", async () => {
+    throw new Error("Task timed out after 60 seconds")
+  }),
+  /The model took too long on rule extraction for chunk_03/,
+)
+let keyAttempts = 0
+await assert.rejects(
+  withOneRetry("the skill write", async () => {
+    keyAttempts += 1
+    throw new Error("Cannot read with openai/gpt-5.5. Add an OpenAI key.")
+  }),
+  /Add an OpenAI key/,
+)
+assert.equal(keyAttempts, 1)
 
 console.log("library checks passed")

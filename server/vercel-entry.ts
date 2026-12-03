@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { handleApi } from "./vision"
 
-export const maxDuration = 60
+export const maxDuration = 300
 
 export const config = {
-  maxDuration: 60,
+  maxDuration: 300,
   api: {
     bodyParser: false,
   },

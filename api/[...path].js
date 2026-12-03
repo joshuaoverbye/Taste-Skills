@@ -148,6 +148,17 @@ function send(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+// src/retryStep.ts
+function isTimeoutError(error) {
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error ? String(error.name) : "";
+  const message = "message" in error ? String(error.message) : "";
+  return name === "TimeoutError" || name === "AbortError" || isTimeoutMessage(message);
+}
+function isTimeoutMessage(message) {
+  return /took too long|timed out|timeout|FUNCTION_INVOCATION_FAILED|\b504\b/i.test(message);
+}
+
 // src/skillFormat.ts
 var SKILL_HEADINGS = [
   "Use this skill when",
@@ -288,6 +299,7 @@ function stripVendor(model) {
 }
 
 // server/vision.ts
+var MODEL_TIMEOUT_MS = 24e4;
 async function handleApi(req, res, env, url) {
   if (await handleTaste(req, res, url)) return;
   if (req.method === "GET" && url === "/api/vision") {
@@ -378,7 +390,7 @@ async function describe(resolved, body) {
     "Be concrete. \u201CFully rounded pills in a loose row\u201D is useful. \u201CModern and clean\u201D is not.",
     "Do not invent a brand, audience, or purpose. Do not give advice."
   ].join("\n");
-  return complete(resolved, prompt, { mediaType, dataBase64 }, 1400);
+  return complete(resolved, prompt, { mediaType, dataBase64 }, 1400, "image reading");
 }
 async function fuse(resolved, body) {
   const analyses = Array.isArray(body.analyses) ? body.analyses : [];
@@ -410,7 +422,7 @@ ${text}
     "Author marks:",
     marks.length ? marks.map((mark, index) => `${index + 1}. ${mark}`).join("\n") : "None."
   ].join("\n");
-  return complete(resolved, prompt, { mediaType, dataBase64 }, 4096);
+  return complete(resolved, prompt, { mediaType, dataBase64 }, 4096, "note fusion");
 }
 async function skill(resolved, body) {
   const notes = stringField2(body, "notes");
@@ -433,7 +445,7 @@ async function extractRules(resolved, notes) {
     "",
     notes.slice(0, 24e3)
   ].join("\n");
-  return complete(resolved, prompt, null, 8e3);
+  return complete(resolved, prompt, null, 4e3, "rule extraction");
 }
 async function mergeRules(resolved, notes) {
   const prompt = [
@@ -447,7 +459,7 @@ async function mergeRules(resolved, notes) {
     "",
     notes.slice(0, 8e4)
   ].join("\n");
-  return complete(resolved, prompt, null, 8e3);
+  return complete(resolved, prompt, null, 5e3, "rule merge");
 }
 async function writeSkill(resolved, notes) {
   const prompt = [
@@ -481,7 +493,7 @@ async function writeSkill(resolved, notes) {
     "",
     notes.slice(0, 8e4)
   ].join("\n");
-  return complete(resolved, prompt, null, 12e3);
+  return complete(resolved, prompt, null, 6e3, "the skill write");
 }
 function visionStatus(env, input) {
   const parsed = analysisModelList(input.analysisModels || env.ANALYSIS_MODELS);
@@ -527,9 +539,14 @@ function envKeys(env) {
     anthropic: env.ANTHROPIC_API_KEY
   };
 }
-async function complete(resolved, prompt, image, maxTokens) {
-  if (resolved.provider === "anthropic") return completeAnthropic(resolved, prompt, image, maxTokens);
-  return completeOpenAI(resolved, prompt, image, maxTokens);
+async function complete(resolved, prompt, image, maxTokens, step) {
+  try {
+    if (resolved.provider === "anthropic") return await completeAnthropic(resolved, prompt, image, maxTokens);
+    return await completeOpenAI(resolved, prompt, image, maxTokens);
+  } catch (error) {
+    if (isTimeoutError(error)) throw new Error(`The model took too long on ${step}. Try again.`);
+    throw error;
+  }
 }
 async function completeOpenAI(resolved, prompt, image, maxTokens) {
   const content = [{ type: "text", text: prompt }];
@@ -556,7 +573,7 @@ async function completeOpenAI(resolved, prompt, image, maxTokens) {
       max_tokens: maxTokens,
       messages: [{ role: "user", content }]
     }),
-    signal: AbortSignal.timeout(9e4)
+    signal: AbortSignal.timeout(MODEL_TIMEOUT_MS)
   });
   const payload = await response.json();
   if (!response.ok) {
@@ -588,7 +605,7 @@ async function completeAnthropic(resolved, prompt, image, maxTokens) {
       max_tokens: maxTokens,
       messages: [{ role: "user", content }]
     }),
-    signal: AbortSignal.timeout(9e4)
+    signal: AbortSignal.timeout(MODEL_TIMEOUT_MS)
   });
   const payload = await response.json();
   if (!response.ok) {
@@ -631,9 +648,9 @@ function send2(res, status, payload) {
 }
 
 // server/vercel-entry.ts
-var maxDuration = 60;
+var maxDuration = 300;
 var config = {
-  maxDuration: 60,
+  maxDuration: 300,
   api: {
     bodyParser: false
   }
