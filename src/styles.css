@@ -525,14 +525,23 @@ img { max-width: 100%; }
   justify-content: space-between;
   gap: 12px;
   padding: 6px 22px 0;
+  flex-wrap: wrap;
 }
-.skill__actions { display: flex; gap: 8px; }
+.skill__actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .skill__status { width: min(520px, calc(100% - 48px)); margin: 12vh auto 0; }
 .skill__status h2 { margin: 0 0 8px; letter-spacing: -0.03em; }
 .skill__status p { color: var(--muted); line-height: 1.5; }
+.skill__status-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.skill__meta {
+  width: min(760px, calc(100% - 48px));
+  margin: 14px auto 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
 .skill__doc {
   width: min(760px, calc(100% - 48px));
-  margin: 22px auto 48px;
+  margin: 14px auto 48px;
   background: white;
   border-radius: 24px;
   padding: 36px 40px;

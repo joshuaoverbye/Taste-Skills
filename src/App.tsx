@@ -10,6 +10,12 @@ import { downloadText } from "./download"
 import { acceptedType } from "./files"
 import { measureBlob } from "./measure"
 import { loadSettings, saveSettings } from "./settings"
+import {
+  clearStoredProjectSkill,
+  resolveProjectSkill,
+  saveProjectSkill,
+  type ProjectSkillSource,
+} from "./skills/projectSkill"
 import { DEFAULT_SETTINGS, type Box, type Draft, type ImageRecord, type Settings as SettingsShape, type VisionInfo } from "./types"
 
 const SAMPLE_FILES = ["pills.png", "shadows.png", "type.png"]
@@ -27,8 +33,10 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null)
   const [view, setView] = useState<"board" | "skill">("board")
   const [skill, setSkill] = useState<string | null>(null)
-  const [skillState, setSkillState] = useState<"writing" | "done" | "error">("writing")
+  const [skillSource, setSkillSource] = useState<ProjectSkillSource | "fresh" | null>(null)
+  const [skillState, setSkillState] = useState<"loading" | "writing" | "ready" | "error">("loading")
   const [skillError, setSkillError] = useState<string | null>(null)
+  const [hasProjectSkill, setHasProjectSkill] = useState(false)
   const [dragging, setDragging] = useState(false)
   const imagesRef = useRef<ImageRecord[]>([])
   const settingsRef = useRef(settings)
@@ -60,6 +68,9 @@ export function App() {
         setReady(true)
         setNotice("Saved references could not be opened.")
       })
+    void resolveProjectSkill().then((project) => {
+      if (!cancelled) setHasProjectSkill(Boolean(project?.text))
+    })
     return () => {
       cancelled = true
     }
@@ -294,6 +305,42 @@ export function App() {
     enqueue(ids)
   }
 
+  async function openProjectSkill() {
+    setSelectedId(null)
+    setView("skill")
+    setSkillState("loading")
+    setSkill(null)
+    setSkillSource(null)
+    setSkillError(null)
+    try {
+      const project = await resolveProjectSkill()
+      if (!project) {
+        setHasProjectSkill(false)
+        setSkillState("error")
+        setSkillError(
+          "No Project skill found. Write one from your marks, upload a SKILL.md, or add public/skills/project/SKILL.md.",
+        )
+        return
+      }
+      setSkill(project.text)
+      setSkillSource(project.source)
+      setSkillState("ready")
+      setHasProjectSkill(true)
+    } catch (error) {
+      setSkillState("error")
+      setSkillError(error instanceof Error ? error.message : "The Project skill could not be opened.")
+    }
+  }
+
+  function applyProjectSkill(text: string, source: ProjectSkillSource | "fresh") {
+    const saved = source === "bundled" ? { text: text.trim(), source: "bundled" as const, updatedAt: null } : saveProjectSkill(text)
+    setSkill(saved.text)
+    setSkillSource(source === "fresh" ? "fresh" : saved.source)
+    setSkillState("ready")
+    setSkillError(null)
+    setHasProjectSkill(true)
+  }
+
   async function onWriteSkill() {
     if (imagesRef.current.length === 0) return
     if (!visionRef.current?.configured) {
@@ -301,14 +348,15 @@ export function App() {
       setNotice("A vision key writes the skill. The notes can still be downloaded.")
       return
     }
+    setSelectedId(null)
     setView("skill")
     setSkillState("writing")
     setSkill(null)
+    setSkillSource(null)
     setSkillError(null)
     try {
       const text = await writeSkill(settingsRef.current, corpusMarkdown(imagesRef.current), "marked")
-      setSkill(text)
-      setSkillState("done")
+      applyProjectSkill(text, "fresh")
     } catch (error) {
       setSkillState("error")
       setSkillError(error instanceof Error ? error.message : "The skill could not be written.")
@@ -363,8 +411,16 @@ export function App() {
           >
             Download notes
           </button>
-          <button className="btn btn--primary" type="button" disabled={images.length === 0} onClick={() => void onWriteSkill()}>
+          <button className="btn" type="button" disabled={images.length === 0} onClick={() => void onWriteSkill()}>
             Write skill
+          </button>
+          <button
+            className="btn btn--primary"
+            type="button"
+            onClick={() => void openProjectSkill()}
+            title={hasProjectSkill ? "Open the Project skill" : "Open or upload the Project skill"}
+          >
+            Skill
           </button>
         </div>
       </header>
@@ -381,9 +437,22 @@ export function App() {
         <SkillView
           state={skillState}
           skill={skill}
+          source={skillSource}
           error={skillError}
           onBack={() => setView("board")}
-          onRetry={() => void onWriteSkill()}
+          onRetry={() => {
+            if (imagesRef.current.length > 0 && visionRef.current?.configured) void onWriteSkill()
+            else void openProjectSkill()
+          }}
+          onReplace={(text) => applyProjectSkill(text, "browser")}
+          onClearBrowser={
+            skillSource === "browser" || skillSource === "fresh"
+              ? () => {
+                  clearStoredProjectSkill()
+                  void openProjectSkill()
+                }
+              : null
+          }
         />
       ) : null}
       {ready && view === "board" && selected ? (
