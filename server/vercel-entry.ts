@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
-import { handleApi } from "../server/vision"
+import { handleApi } from "./vision"
 
 export const maxDuration = 60
 
