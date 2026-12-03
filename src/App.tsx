@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { describeImage, fetchVision, imagePayload, writeSkill } from "./api"
 import { Board } from "./components/Board"
 import { Detail } from "./components/Detail"
+import { HowItWorks } from "./components/HowItWorks"
 import { Settings } from "./components/Settings"
 import { SkillView } from "./components/SkillView"
 import { corpusMarkdown, summaryFromReading } from "./combine"
@@ -10,12 +11,7 @@ import { downloadText } from "./download"
 import { acceptedType } from "./files"
 import { measureBlob } from "./measure"
 import { loadSettings, saveSettings } from "./settings"
-import {
-  clearStoredProjectSkill,
-  resolveProjectSkill,
-  saveProjectSkill,
-  type ProjectSkillSource,
-} from "./skills/projectSkill"
+import { fetchBundledProjectSkill, saveProjectSkill } from "./skills/projectSkill"
 import { DEFAULT_SETTINGS, type Box, type Draft, type ImageRecord, type Settings as SettingsShape, type VisionInfo } from "./types"
 
 const SAMPLE_FILES = ["pills.png", "shadows.png", "type.png"]
@@ -29,14 +25,13 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [settings, setSettings] = useState<SettingsShape>(DEFAULT_SETTINGS)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [howOpen, setHowOpen] = useState(false)
   const [vision, setVision] = useState<VisionInfo | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [view, setView] = useState<"board" | "skill">("board")
   const [skill, setSkill] = useState<string | null>(null)
-  const [skillSource, setSkillSource] = useState<ProjectSkillSource | "fresh" | null>(null)
   const [skillState, setSkillState] = useState<"loading" | "writing" | "ready" | "error">("loading")
   const [skillError, setSkillError] = useState<string | null>(null)
-  const [hasProjectSkill, setHasProjectSkill] = useState(false)
   const [dragging, setDragging] = useState(false)
   const imagesRef = useRef<ImageRecord[]>([])
   const settingsRef = useRef(settings)
@@ -68,9 +63,6 @@ export function App() {
         setReady(true)
         setNotice("Saved references could not be opened.")
       })
-    void resolveProjectSkill().then((project) => {
-      if (!cancelled) setHasProjectSkill(Boolean(project?.text))
-    })
     return () => {
       cancelled = true
     }
@@ -296,6 +288,7 @@ export function App() {
 
   function readAll() {
     if (!visionRef.current?.configured) {
+      setHowOpen(false)
       setSettingsOpen(true)
       return
     }
@@ -305,61 +298,44 @@ export function App() {
     enqueue(ids)
   }
 
-  async function openProjectSkill() {
+  async function exportSkill() {
     setSelectedId(null)
+    setHowOpen(false)
     setView("skill")
     setSkillState("loading")
     setSkill(null)
-    setSkillSource(null)
     setSkillError(null)
+
+    const canWrite =
+      imagesRef.current.length > 0 &&
+      Boolean(visionRef.current?.configured) &&
+      imagesRef.current.some((image) => image.marks.length > 0)
+
+    if (canWrite) {
+      setSkillState("writing")
+      try {
+        const text = await writeSkill(settingsRef.current, corpusMarkdown(imagesRef.current), "marked")
+        saveProjectSkill(text)
+        setSkill(text)
+        setSkillState("ready")
+        return
+      } catch {
+        // Fall through to the shipped notes-based skill when /api/skill is unavailable.
+      }
+    }
+
     try {
-      const project = await resolveProjectSkill()
+      const project = await fetchBundledProjectSkill()
       if (!project) {
-        setHasProjectSkill(false)
         setSkillState("error")
-        setSkillError(
-          "No Project skill found. Write one from your marks, upload a SKILL.md, or add public/skills/project/SKILL.md.",
-        )
+        setSkillError("No Project skill found. Add public/skills/project/SKILL.md from your marked notes.")
         return
       }
       setSkill(project.text)
-      setSkillSource(project.source)
       setSkillState("ready")
-      setHasProjectSkill(true)
     } catch (error) {
       setSkillState("error")
-      setSkillError(error instanceof Error ? error.message : "The Project skill could not be opened.")
-    }
-  }
-
-  function applyProjectSkill(text: string, source: ProjectSkillSource | "fresh") {
-    const saved = source === "bundled" ? { text: text.trim(), source: "bundled" as const, updatedAt: null } : saveProjectSkill(text)
-    setSkill(saved.text)
-    setSkillSource(source === "fresh" ? "fresh" : saved.source)
-    setSkillState("ready")
-    setSkillError(null)
-    setHasProjectSkill(true)
-  }
-
-  async function onWriteSkill() {
-    if (imagesRef.current.length === 0) return
-    if (!visionRef.current?.configured) {
-      setSettingsOpen(true)
-      setNotice("A vision key writes the skill. The notes can still be downloaded.")
-      return
-    }
-    setSelectedId(null)
-    setView("skill")
-    setSkillState("writing")
-    setSkill(null)
-    setSkillSource(null)
-    setSkillError(null)
-    try {
-      const text = await writeSkill(settingsRef.current, corpusMarkdown(imagesRef.current), "marked")
-      applyProjectSkill(text, "fresh")
-    } catch (error) {
-      setSkillState("error")
-      setSkillError(error instanceof Error ? error.message : "The skill could not be written.")
+      setSkillError(error instanceof Error ? error.message : "The skill could not be exported.")
     }
   }
 
@@ -395,32 +371,11 @@ export function App() {
           </div>
         </div>
         <div className="top__actions">
-          <button className="btn" type="button" onClick={() => setSettingsOpen(true)}>
-            {vision?.configured ? `Vision · ${vision.provider}` : "Add vision key"}
+          <button className="btn" type="button" onClick={() => setHowOpen(true)}>
+            How it works
           </button>
-          {images.length > 0 && needsModel ? (
-            <button className="btn" type="button" onClick={readAll}>
-              Read all
-            </button>
-          ) : null}
-          <button
-            className="btn"
-            type="button"
-            disabled={images.length === 0}
-            onClick={() => downloadText("marked-notes.md", corpusMarkdown(images))}
-          >
-            Download notes
-          </button>
-          <button className="btn" type="button" disabled={images.length === 0} onClick={() => void onWriteSkill()}>
-            Write skill
-          </button>
-          <button
-            className="btn btn--primary"
-            type="button"
-            onClick={() => void openProjectSkill()}
-            title={hasProjectSkill ? "Open the Project skill" : "Open or upload the Project skill"}
-          >
-            Skill
+          <button className="btn btn--primary" type="button" onClick={() => void exportSkill()}>
+            Export skill
           </button>
         </div>
       </header>
@@ -437,22 +392,9 @@ export function App() {
         <SkillView
           state={skillState}
           skill={skill}
-          source={skillSource}
           error={skillError}
           onBack={() => setView("board")}
-          onRetry={() => {
-            if (imagesRef.current.length > 0 && visionRef.current?.configured) void onWriteSkill()
-            else void openProjectSkill()
-          }}
-          onReplace={(text) => applyProjectSkill(text, "browser")}
-          onClearBrowser={
-            skillSource === "browser" || skillSource === "fresh"
-              ? () => {
-                  clearStoredProjectSkill()
-                  void openProjectSkill()
-                }
-              : null
-          }
+          onRetry={() => void exportSkill()}
         />
       ) : null}
       {ready && view === "board" && selected ? (
@@ -461,7 +403,7 @@ export function App() {
           images={images}
           urls={urls}
           vision={vision}
-          paused={settingsOpen}
+          paused={settingsOpen || howOpen}
           onBack={() => setSelectedId(null)}
           onSelect={setSelectedId}
           onCommit={commitMark}
@@ -503,6 +445,23 @@ export function App() {
             <span>They’ll be read, then you can mark what matters.</span>
           </div>
         </div>
+      ) : null}
+      {howOpen ? (
+        <HowItWorks
+          vision={vision}
+          needsModel={needsModel}
+          hasImages={images.length > 0}
+          onClose={() => setHowOpen(false)}
+          onVision={() => {
+            setHowOpen(false)
+            setSettingsOpen(true)
+          }}
+          onReadAll={() => {
+            setHowOpen(false)
+            readAll()
+          }}
+          onDownloadNotes={() => downloadText("marked-notes.md", corpusMarkdown(images))}
+        />
       ) : null}
       {settingsOpen ? (
         <Settings
