@@ -70,11 +70,12 @@ export async function buildSkill(options: {
       chunk.notes.map((note) => note.text).join("\n\n---\n\n"),
       "rules",
       namedModel(options.settings.ruleModel, DEFAULT_RULE_MODEL),
+      `rule extraction for ${chunk.id}`,
     )
     drafts.push({ id: chunk.id, files: chunk.notes.map((note) => note.file), text })
     nextCache.push({ id: chunk.id, key: chunk.key, text })
+    await saveRuleChunks(nextCache)
   }
-  await saveRuleChunks(nextCache)
 
   let layer = drafts
   let level = 1
@@ -89,6 +90,7 @@ export async function buildSkill(options: {
         groups[index].map((item) => item.text).join("\n\n---\n\n"),
         "merge",
         namedModel(options.settings.ruleModel, DEFAULT_RULE_MODEL),
+        `rule merge ${id}`,
       )
       merged.push({ id, files: groups[index].flatMap((item) => item.files), text })
     }
@@ -102,6 +104,7 @@ export async function buildSkill(options: {
     layer.map((item) => item.text).join("\n\n---\n\n"),
     "merge",
     namedModel(options.settings.ruleModel, DEFAULT_RULE_MODEL),
+    "the final rule merge",
   )
   options.onProgress({ label: "Writing SKILL.md from the rule set…" })
   const skill = await writeSkill(
@@ -109,6 +112,7 @@ export async function buildSkill(options: {
     ruleSet,
     "skill",
     namedModel(options.settings.skillModel, DEFAULT_SKILL_MODEL),
+    "the skill write",
   )
   return { markdown: validateSkillMarkdown(skill), source: "model" }
 }

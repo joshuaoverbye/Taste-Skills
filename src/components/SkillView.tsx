@@ -77,8 +77,7 @@ export function SkillView({
         ) : null}
         {state === "error" ? (
           <div className="skill__status">
-            <h2>The skill did not export.</h2>
-            <p>{error}</p>
+            <h2>{error || "The skill did not export."}</h2>
             <button className="btn btn--primary" type="button" onClick={onRetry}>
               Try again
             </button>

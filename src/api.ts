@@ -1,4 +1,5 @@
 import { analysisModelList, namedModel, DEFAULT_RULE_MODEL, DEFAULT_SKILL_MODEL } from "./models"
+import { skillFailureMessage, withOneRetry } from "./retryStep"
 import type { Settings, VisionInfo } from "./types"
 import { HOSTED_API_MESSAGE, visionFailureMessage } from "./visionError"
 
@@ -74,6 +75,18 @@ export async function writeSkill(
   notes: string,
   mode: "rules" | "merge" | "skill",
   model?: string,
+  step?: string,
+): Promise<string> {
+  const label = step || (mode === "rules" ? "rule extraction" : mode === "merge" ? "rule merge" : "the skill write")
+  return withOneRetry(label, () => writeSkillOnce(settings, notes, mode, model, label))
+}
+
+async function writeSkillOnce(
+  settings: Settings,
+  notes: string,
+  mode: "rules" | "merge" | "skill",
+  model: string | undefined,
+  step: string,
 ): Promise<string> {
   const response = await fetch("/api/skill", {
     method: "POST",
@@ -85,8 +98,14 @@ export async function writeSkill(
       model: model || (mode === "skill" ? namedModel(settings.skillModel, DEFAULT_SKILL_MODEL) : namedModel(settings.ruleModel, DEFAULT_RULE_MODEL)),
     }),
   })
-  if (!response.ok) throw new Error(await readError(response, "The skill could not be written."))
-  const payload = (await response.json()) as { skill?: string }
+  const body = await response.text()
+  if (!response.ok) throw new Error(skillFailureMessage(response.status, body, step))
+  let payload: { skill?: string }
+  try {
+    payload = JSON.parse(body) as { skill?: string }
+  } catch {
+    throw new Error(skillFailureMessage(response.status, body, step))
+  }
   if (!payload.skill?.trim()) throw new Error("The model returned an empty skill.")
   return payload.skill.trim()
 }

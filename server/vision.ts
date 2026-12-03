@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { handleTaste } from "./taste"
+import { isTimeoutError } from "../src/retryStep"
 import { FLOOR_RULES, SKILL_HEADINGS } from "../src/skillFormat"
 import {
   DEFAULT_RULE_MODEL,
@@ -21,6 +22,8 @@ type Resolved = {
   model: string
   source: "environment" | "request"
 }
+
+const MODEL_TIMEOUT_MS = 240_000
 
 const DEFAULT_MODELS: Record<ProviderName, string> = {
   openrouter: "openai/gpt-4.1-mini",
@@ -176,7 +179,7 @@ async function describe(resolved: Resolved, body: Record<string, unknown>): Prom
     "Be concrete. “Fully rounded pills in a loose row” is useful. “Modern and clean” is not.",
     "Do not invent a brand, audience, or purpose. Do not give advice.",
   ].join("\n")
-  return complete(resolved, prompt, { mediaType, dataBase64 }, 1400)
+  return complete(resolved, prompt, { mediaType, dataBase64 }, 1400, "image reading")
 }
 
 async function fuse(resolved: Resolved, body: Record<string, unknown>): Promise<string> {
@@ -206,7 +209,7 @@ async function fuse(resolved: Resolved, body: Record<string, unknown>): Promise<
     "Author marks:",
     marks.length ? marks.map((mark, index) => `${index + 1}. ${mark}`).join("\n") : "None.",
   ].join("\n")
-  return complete(resolved, prompt, { mediaType, dataBase64 }, 4096)
+  return complete(resolved, prompt, { mediaType, dataBase64 }, 4096, "note fusion")
 }
 
 async function skill(resolved: Resolved, body: Record<string, unknown>): Promise<string> {
@@ -232,7 +235,7 @@ async function extractRules(resolved: Resolved, notes: string): Promise<string> 
     "",
     notes.slice(0, 24_000),
   ].join("\n")
-  return complete(resolved, prompt, null, 8000)
+  return complete(resolved, prompt, null, 4000, "rule extraction")
 }
 
 async function mergeRules(resolved: Resolved, notes: string): Promise<string> {
@@ -247,7 +250,7 @@ async function mergeRules(resolved: Resolved, notes: string): Promise<string> {
     "",
     notes.slice(0, 80_000),
   ].join("\n")
-  return complete(resolved, prompt, null, 8000)
+  return complete(resolved, prompt, null, 5000, "rule merge")
 }
 
 async function writeSkill(resolved: Resolved, notes: string): Promise<string> {
@@ -282,7 +285,7 @@ async function writeSkill(resolved: Resolved, notes: string): Promise<string> {
     "",
     notes.slice(0, 80_000),
   ].join("\n")
-  return complete(resolved, prompt, null, 12000)
+  return complete(resolved, prompt, null, 6000, "the skill write")
 }
 
 function visionStatus(env: Env, input: {
@@ -347,9 +350,15 @@ async function complete(
   prompt: string,
   image: { mediaType: string; dataBase64: string } | null,
   maxTokens: number,
+  step: string,
 ): Promise<string> {
-  if (resolved.provider === "anthropic") return completeAnthropic(resolved, prompt, image, maxTokens)
-  return completeOpenAI(resolved, prompt, image, maxTokens)
+  try {
+    if (resolved.provider === "anthropic") return await completeAnthropic(resolved, prompt, image, maxTokens)
+    return await completeOpenAI(resolved, prompt, image, maxTokens)
+  } catch (error) {
+    if (isTimeoutError(error)) throw new Error(`The model took too long on ${step}. Try again.`)
+    throw error
+  }
 }
 
 async function completeOpenAI(
@@ -385,7 +394,7 @@ async function completeOpenAI(
       max_tokens: maxTokens,
       messages: [{ role: "user", content }],
     }),
-    signal: AbortSignal.timeout(90_000),
+    signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
   })
   const payload = (await response.json()) as {
     error?: { message?: string }
@@ -426,7 +435,7 @@ async function completeAnthropic(
       max_tokens: maxTokens,
       messages: [{ role: "user", content }],
     }),
-    signal: AbortSignal.timeout(90_000),
+    signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
   })
   const payload = (await response.json()) as {
     error?: { message?: string }
