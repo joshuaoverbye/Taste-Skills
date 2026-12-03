@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { chunkRuleResults, chunkSynthesizedNotes } from "../src/chunking.ts"
-import { duplicateTarget, freshLibraryItems, libraryAfterOpen, normalizeImage } from "../src/library.ts"
+import { duplicateTarget, freshLibraryItems, libraryAfterOpen, normalizeImage, sourcesNeedingRead } from "../src/library.ts"
 import { analysisModelList, providerForRequestKey, resolveModelAccess } from "../src/models.ts"
 import { HOSTED_API_MESSAGE, visionFailureMessage } from "../src/visionError.ts"
 import { SKILL_HEADINGS, validateSkillMarkdown } from "../src/skillFormat.ts"
@@ -98,6 +98,8 @@ if (directAnthropic.ok) {
   assert.equal(directAnthropic.apiModel, "claude-sonnet-4-6")
 }
 
+assert.equal(providerForRequestKey("sk-or-test", "auto"), "openrouter")
+assert.equal(providerForRequestKey("sk-or-test", undefined), "openrouter")
 assert.equal(providerForRequestKey("sk-or-test", "openai"), "openrouter")
 assert.equal(providerForRequestKey("sk-or-test", "anthropic"), "openrouter")
 assert.equal(providerForRequestKey("sk-ant-test", "anthropic"), "anthropic")
@@ -106,6 +108,16 @@ assert.equal(providerForRequestKey("sk-test", "openai"), "openai")
 assert.equal(visionFailureMessage(404, "Not Found"), HOSTED_API_MESSAGE)
 assert.equal(visionFailureMessage(500, "plain text"), HOSTED_API_MESSAGE)
 assert.equal(visionFailureMessage(400, JSON.stringify({ error: "Cannot read with openai/gpt-5.5." })), "Cannot read with openai/gpt-5.5.")
+
+const stuck = sourcesNeedingRead([
+  { id: "err", archived: false, isDuplicate: false, status: "error", fusedNote: null },
+  { id: "blank", archived: false, isDuplicate: false, status: "ready", fusedNote: null },
+  { id: "reading", archived: false, isDuplicate: false, status: "reading", fusedNote: null },
+  { id: "done", archived: false, isDuplicate: false, status: "ready", fusedNote: "note" },
+  { id: "dup", archived: false, isDuplicate: true, status: "error", fusedNote: null },
+  { id: "archived", archived: true, isDuplicate: false, status: "error", fusedNote: null },
+])
+assert.deepEqual(stuck, ["err", "blank"])
 
 const parsed = analysisModelList("only-one")
 assert.ok(parsed.error)
