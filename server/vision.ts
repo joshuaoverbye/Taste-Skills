@@ -1,7 +1,17 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { handleTaste } from "./taste"
+import { SKILL_HEADINGS } from "../src/skillFormat"
+import {
+  DEFAULT_RULE_MODEL,
+  DEFAULT_SKILL_MODEL,
+  DEFAULT_SYNTHESIS_MODEL,
+  analysisModelList,
+  namedModel,
+  resolveModelAccess,
+  type ProviderName,
+} from "../src/models"
 
 type Env = Record<string, string | undefined>
-type ProviderName = "openrouter" | "openai" | "anthropic"
 
 type Resolved = {
   provider: ProviderName
@@ -22,42 +32,70 @@ export async function handleApi(
   env: Env,
   url: string,
 ): Promise<void> {
+  if (await handleTaste(req, res, url)) return
+
   if (req.method === "GET" && url === "/api/vision") {
-    const resolved = resolveVision(env, headerConfig(req))
-    send(res, 200, {
-      configured: Boolean(resolved),
-      provider: resolved?.provider ?? null,
-      model: resolved?.model ?? null,
-      source: resolved?.source ?? null,
-    })
+    send(res, 200, visionStatus(env, headerConfig(req)))
     return
   }
 
-  if (req.method === "POST" && (url === "/api/describe" || url === "/api/skill")) {
-    const resolved = resolveVision(env, headerConfig(req))
-    if (!resolved) {
-      send(res, 400, {
-        error: "Add an OpenRouter, OpenAI, or Anthropic key to generate a reading.",
-      })
+  if (req.method === "POST" && (url === "/api/describe" || url === "/api/analyze" || url === "/api/fuse" || url === "/api/skill")) {
+    const body = JSON.parse(await readBody(req)) as Record<string, unknown>
+    const requestedModel = stringField(body, "model")
+    const mode = stringField(body, "mode")
+    const model =
+      requestedModel ||
+      (url === "/api/fuse"
+        ? namedModel(header(req, "x-synthesis-model"), DEFAULT_SYNTHESIS_MODEL)
+        : url === "/api/skill"
+          ? namedModel(header(req, mode === "skill" ? "x-skill-model" : "x-rule-model"), mode === "skill" ? DEFAULT_SKILL_MODEL : DEFAULT_RULE_MODEL)
+          : "")
+    const access = resolveModelAccess({
+      model: model || header(req, "x-model") || DEFAULT_SYNTHESIS_MODEL,
+      requestKey: header(req, "x-api-key"),
+      requestProvider: header(req, "x-provider"),
+      env: envKeys(env),
+    })
+    if (!access.ok) {
+      send(res, 400, { error: access.error })
       return
     }
-    const body = JSON.parse(await readBody(req)) as Record<string, unknown>
-    const text =
-      url === "/api/describe"
-        ? await describe(resolved, body)
-        : await skill(resolved, body)
-    send(res, 200, url === "/api/describe" ? { reading: text } : { skill: text })
+    const resolved: Resolved = {
+      provider: access.provider,
+      key: access.key,
+      model: access.apiModel,
+      source: access.source,
+    }
+    if (url === "/api/fuse") {
+      send(res, 200, { note: await fuse(resolved, body) })
+      return
+    }
+    if (url === "/api/skill") {
+      send(res, 200, { skill: await skill(resolved, body) })
+      return
+    }
+    send(res, 200, { reading: await describe(resolved, body) })
     return
   }
 
   send(res, 404, { error: "Not found." })
 }
 
-function headerConfig(req: IncomingMessage): { provider?: string; model?: string; key?: string } {
+function headerConfig(req: IncomingMessage): {
+  provider?: string
+  model?: string
+  key?: string
+  analysisModels?: string
+  ruleModel?: string
+  skillModel?: string
+} {
   return {
     provider: header(req, "x-provider"),
-    model: header(req, "x-model"),
+    model: header(req, "x-synthesis-model") || header(req, "x-model"),
     key: header(req, "x-api-key"),
+    analysisModels: header(req, "x-analysis-models"),
+    ruleModel: header(req, "x-rule-model"),
+    skillModel: header(req, "x-skill-model"),
   }
 }
 
@@ -137,46 +175,162 @@ async function describe(resolved: Resolved, body: Record<string, unknown>): Prom
   return complete(resolved, prompt, { mediaType, dataBase64 }, 1400)
 }
 
+async function fuse(resolved: Resolved, body: Record<string, unknown>): Promise<string> {
+  const analyses = Array.isArray(body.analyses) ? body.analyses : []
+  const marks = Array.isArray(body.marks) ? body.marks.filter((mark) => typeof mark === "string") : []
+  const mediaType = stringField(body, "mediaType") || "image/jpeg"
+  const dataBase64 = stringField(body, "dataBase64")
+  if (!dataBase64) throw new Error("The image was missing.")
+  if (analyses.length < 2) throw new Error("Fusion needs the two raw vision notes.")
+  const sections = analyses.map((item, index) => {
+    const text = item && typeof item === "object" && "text" in item && typeof item.text === "string" ? item.text : ""
+    return `Analysis ${index + 1}:\n---\n${text}\n---`
+  })
+  const prompt = [
+    "Fuse the two anonymized visual analyses of this one reference into a single canonical note.",
+    "The analyses are peer evidence. Do not guess which model wrote which one.",
+    "Look at the image again and keep only what is visible.",
+    "Author marks are extra constraints from the person who saved the image. Prefer a mark when it conflicts with a generic observation. Do not drop the rest of the analyses.",
+    "Write transferable visual attributes: layout, type, color, surfaces, shadows, borders, density, and hierarchy.",
+    "Do not write a skill file. Do not include image bytes, base64, or a data URI.",
+    "",
+    `File name: ${stringField(body, "name") || "reference"}`,
+    `Dimensions: ${numberField(body, "width") || "unknown"}×${numberField(body, "height") || "unknown"}`,
+    "",
+    ...sections,
+    "",
+    "Author marks:",
+    marks.length ? marks.map((mark, index) => `${index + 1}. ${mark}`).join("\n") : "None.",
+  ].join("\n")
+  return complete(resolved, prompt, { mediaType, dataBase64 }, 4096)
+}
+
 async function skill(resolved: Resolved, body: Record<string, unknown>): Promise<string> {
   const notes = stringField(body, "notes")
-  const skillName = stringField(body, "skillName") || "marked"
-  if (!notes.trim()) throw new Error("Add at least one reference before writing a skill.")
+  const mode = stringField(body, "mode") || "rules"
+  if (!notes.trim()) throw new Error("Add a source before exporting a skill.")
+  if (mode === "skill") return writeSkill(resolved, notes)
+  if (mode === "merge") return mergeRules(resolved, notes)
+  return extractRules(resolved, notes)
+}
+
+const SKILL_SECTIONS = SKILL_HEADINGS.map((heading) => `## ${heading}`).join("\n")
+
+async function extractRules(resolved: Resolved, notes: string): Promise<string> {
   const prompt = [
-    "Convert these reference notes into a reusable design skill.",
-    "Each note has a visual reading and, when present, author emphasis.",
-    "Author emphasis is context from the person who chose the reference. It points at the parts they consider most important.",
-    "Use it to decide which observations become rules. Keep the rest of the reading when it does not conflict. Do not treat a mark as a replacement for the reading.",
+    "Extract concrete visual production rules from these fused reference notes.",
+    "The notes already describe one slice of a source library. Do not paste the notes back.",
+    "Write imperative rules a generator can follow. Keep specific constraints. Drop empty praise.",
+    "Do not include image bytes, base64, data URIs, or file attachments.",
+    "No YAML frontmatter.",
     "",
-    "Rules for the skill:",
-    "- Imperative and concrete.",
-    "- Preserve specific visual constraints from the notes.",
-    "- Do not use empty praise such as beautiful, tasteful, premium, or polished as a rule.",
-    "- Do not mention images, filenames, authors, marks, models, or this process.",
-    `- Use this title: ${skillName}`,
+    "Notes:",
     "",
-    "Output markdown with this structure:",
-    "",
-    "---",
-    `name: ${JSON.stringify(skillName)}`,
-    "description: one sentence derived from the notes",
-    "---",
-    "",
-    `# ${skillName}`,
-    "",
-    "## Use this skill when",
-    "## Core directive",
-    "## Visual grammar",
-    "## Composition and layout",
-    "## Typography",
-    "## Color, surface, and depth",
-    "## What to leave incidental",
-    "## Forbidden shortcuts",
-    "",
-    "Reference notes:",
-    "",
-    notes.slice(0, 100_000),
+    notes.slice(0, 24_000),
   ].join("\n")
-  return complete(resolved, prompt, null, 4000)
+  return complete(resolved, prompt, null, 8000)
+}
+
+async function mergeRules(resolved: Resolved, notes: string): Promise<string> {
+  const prompt = [
+    "Merge these rule drafts into one visual rule set.",
+    "The drafts already cover the sources in this library. Keep a constraint that appears in any draft unless a more specific one contradicts it.",
+    "Do not flatten the library down to the newest draft. Do not paste the drafts unchanged.",
+    "Do not include image bytes, base64, or data URIs.",
+    "No YAML frontmatter.",
+    "",
+    "Rule drafts:",
+    "",
+    notes.slice(0, 80_000),
+  ].join("\n")
+  return complete(resolved, prompt, null, 8000)
+}
+
+async function writeSkill(resolved: Resolved, notes: string): Promise<string> {
+  const prompt = [
+    "Turn this visual rule set into a skill file named taste.",
+    "The rule set was distilled from the full source library. Preserve its specific constraints.",
+    "Use imperative prose. Do not use empty praise as a rule.",
+    "Do not include image bytes, base64, data URIs, or markdown image embeds.",
+    "Frontmatter may contain only name and description.",
+    "The description must say to use this skill whenever asked to build, design, restyle, or review a website, UI, screen, component, or visual design.",
+    "Use these headings exactly, in this order, and no others:",
+    "",
+    SKILL_SECTIONS,
+    "",
+    "Output:",
+    "",
+    "---",
+    'name: "taste"',
+    "description: one sentence",
+    "---",
+    "",
+    "# Taste",
+    "",
+    SKILL_SECTIONS,
+    "",
+    "Rule set:",
+    "",
+    notes.slice(0, 80_000),
+  ].join("\n")
+  return complete(resolved, prompt, null, 12000)
+}
+
+function visionStatus(env: Env, input: {
+  provider?: string
+  model?: string
+  key?: string
+  analysisModels?: string
+  ruleModel?: string
+  skillModel?: string
+}) {
+  const parsed = analysisModelList(input.analysisModels || env.ANALYSIS_MODELS)
+  const keys = envKeys(env)
+  const models = parsed.models.map((model) => {
+    const access = resolveModelAccess({
+      model,
+      requestKey: input.key,
+      requestProvider: input.provider,
+      env: keys,
+    })
+    return access.ok
+      ? { model, ok: true, detail: null }
+      : { model, ok: false, detail: access.error }
+  })
+  const synthesis = namedModel(input.model, namedModel(env.SYNTHESIS_MODEL, DEFAULT_SYNTHESIS_MODEL))
+  const rule = namedModel(input.ruleModel, namedModel(env.RULE_MODEL, DEFAULT_RULE_MODEL))
+  const skill = namedModel(input.skillModel, namedModel(env.SKILL_MODEL, DEFAULT_SKILL_MODEL))
+  const missing = models.filter((model) => !model.ok).map((model) => model.detail || model.model)
+  if (parsed.error) missing.unshift(parsed.error)
+  for (const model of [synthesis, rule, skill]) {
+    const access = resolveModelAccess({
+      model,
+      requestKey: input.key,
+      requestProvider: input.provider,
+      env: keys,
+    })
+    if (!access.ok) missing.push(access.error)
+  }
+  const first = models.find((model) => model.ok)
+  const access = first
+    ? resolveModelAccess({ model: first.model, requestKey: input.key, requestProvider: input.provider, env: keys })
+    : null
+  return {
+    configured: missing.length === 0 && models.length >= 2 && models.every((model) => model.ok),
+    provider: access && access.ok ? access.provider : null,
+    model: synthesis,
+    source: access && access.ok ? access.source : null,
+    models,
+    error: missing[0] ?? null,
+  }
+}
+
+function envKeys(env: Env) {
+  return {
+    openrouter: env.OPENROUTER_API_KEY,
+    openai: env.OPENAI_API_KEY,
+    anthropic: env.ANTHROPIC_API_KEY,
+  }
 }
 
 async function complete(
@@ -212,7 +366,7 @@ async function completeOpenAI(
   }
   if (resolved.provider === "openrouter") {
     headers["http-referer"] = "http://localhost:5173"
-    headers["x-title"] = "Marked"
+    headers["x-title"] = "TasteSkills"
   }
   const response = await fetch(endpoint, {
     method: "POST",

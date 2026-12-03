@@ -1,0 +1,73 @@
+import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
+import { chunkRuleResults, chunkSynthesizedNotes } from "../src/chunking.ts"
+import { duplicateTarget, freshLibraryItems, libraryAfterOpen, normalizeImage } from "../src/library.ts"
+import { analysisModelList, resolveModelAccess } from "../src/models.ts"
+import { SKILL_HEADINGS, validateSkillMarkdown } from "../src/skillFormat.ts"
+
+assert.equal(freshLibraryItems().length, 0)
+assert.equal(libraryAfterOpen([]).length, 0)
+assert.equal(libraryAfterOpen(undefined).length, 0)
+
+const kept = libraryAfterOpen([
+  {
+    id: "kept-id",
+    name: "from-before.png",
+    type: "image/png",
+    width: 10,
+    height: 12,
+    createdAt: 5,
+    reading: "old reading",
+    readingSource: "measured",
+    marks: [],
+    status: "ready",
+    summary: "old",
+  },
+])
+assert.equal(kept.length, 1)
+assert.equal(kept[0]?.id, "kept-id")
+assert.equal(kept[0]?.basename, "from-before.png")
+assert.equal(kept[0]?.storageKey, "idb://tasteskills/blobs/kept-id")
+assert.equal(normalizeImage({ id: "" }), null)
+
+const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8")
+const board = readFileSync(new URL("../src/components/Board.tsx", import.meta.url), "utf8")
+assert.equal(/samples\/|loadSamples|Try samples|pills\.png|shadows\.png|type\.png/.test(app + board), false)
+assert.equal(existsSync(new URL("../public/samples", import.meta.url)), false)
+assert.equal(existsSync(new URL("../public/skills/project/SKILL.md", import.meta.url)), false)
+
+const notes = Array.from({ length: 25 }, (_, index) => ({
+  id: `img_${index}`,
+  createdAt: index,
+  file: `img_${index}.md`,
+  text: `note ${index}`,
+}))
+const chunks = chunkSynthesizedNotes(notes, 10)
+assert.deepEqual(chunks.map((chunk) => chunk.notes.length), [10, 10, 5])
+const groups = chunkRuleResults(
+  chunks.map((chunk) => ({ id: chunk.id, files: [], text: chunk.id })),
+  6,
+)
+assert.equal(groups.length, 1)
+
+const many = Array.from({ length: 13 }, (_, index) => ({ id: `chunk_${index}`, files: [], text: "rule" }))
+assert.deepEqual(chunkRuleResults(many, 6).map((group) => group.length), [6, 6, 1])
+
+const original = { id: "a", sha256: "abc", isDuplicate: false, createdAt: 1 }
+assert.equal(duplicateTarget([original], "abc", "b"), "a")
+assert.equal(duplicateTarget([original], "abc", "a"), null)
+
+const missing = resolveModelAccess({ model: "anthropic/claude-sonnet-4-6", env: {} })
+assert.equal(missing.ok, false)
+if (!missing.ok) assert.match(missing.error, /Anthropic/)
+
+const parsed = analysisModelList("only-one")
+assert.ok(parsed.error)
+
+const headings = SKILL_HEADINGS.map((heading) => `## ${heading}\n\nUse a specific constraint.`).join("\n\n")
+const skill = validateSkillMarkdown(`---\nname: "taste"\ndescription: "Quiet rules."\n---\n\n# Taste\n\n${headings}\n`)
+assert.match(skill, /website, UI/)
+assert.equal(skill.includes("data:image"), false)
+assert.throws(() => validateSkillMarkdown("# Taste\n\nNo frontmatter."))
+
+console.log("library checks passed")
